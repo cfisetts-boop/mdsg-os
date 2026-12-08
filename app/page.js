@@ -105,6 +105,7 @@ export default function Home() {
   const [cabPropNum, setCabPropNum] = useState('')
   const [ctPropNum, setCtPropNum] = useState('')
   const [psFields, setPsFields] = useState({ cost: '', freight: '', install: '', other: '', bid: '' })
+  const [ctPs, setCtPs] = useState({ cost: '', freight: '', install: '', other: '', bid: '' })
   const [view, setView] = useState('dashboard')
   const [selectedJob, setSelectedJob] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -161,6 +162,7 @@ export default function Home() {
     }
     setSowEditing(false)
     setPsFields({ cost: selectedJob?.ps_cost ?? '', freight: selectedJob?.ps_freight ?? '', install: selectedJob?.ps_install ?? '', other: selectedJob?.ps_other ?? '', bid: selectedJob?.ps_bid ?? '' })
+    setCtPs({ cost: selectedJob?.ct_ps_cost ?? '', freight: selectedJob?.ct_ps_freight ?? '', install: selectedJob?.ct_ps_install ?? '', other: selectedJob?.ct_ps_other ?? '', bid: selectedJob?.ct_ps_bid ?? '' })
     setPaRows(Array.isArray(selectedJob?.post_award) ? selectedJob.post_award : null)
     setPaEditing(false)
     if (selectedJob?.id && selectedJob.activity_log === undefined) {
@@ -239,6 +241,8 @@ export default function Home() {
   const [discountPct,     setDiscountPct]     = useState('')
   const [rfqImporting,    setRfqImporting]    = useState(false)
   const [specLib,         setSpecLib]         = useState([])
+  const [libCategory,     setLibCategory]     = useState('')
+  const [libFold,         setLibFold]         = useState({})
   const [libUploading,    setLibUploading]    = useState(false)
   const [libDragIdx,      setLibDragIdx]      = useState(null)
   const [litSelected,     setLitSelected]     = useState([])
@@ -931,6 +935,15 @@ export default function Home() {
     else setSelectedJob(j => ({ ...j, ...upd }))
   }
 
+  const saveCtPs = async (f) => {
+    if (!selectedJob?.id) return
+    const nn = (x) => x === '' || x === null || x === undefined ? null : Number(x)
+    const upd = { ct_ps_cost: nn(f.cost), ct_ps_freight: nn(f.freight), ct_ps_install: nn(f.install), ct_ps_other: nn(f.other), ct_ps_bid: nn(f.bid) }
+    const { error } = await supabase.from('jobs').update(upd).eq('id', selectedJob.id)
+    if (error) alert('SAVE FAILED — nothing was stored: ' + error.message)
+    else setSelectedJob(j => ({ ...j, ...upd }))
+  }
+
   const logActivity = async (jobId, action) => {
     const user = authProfile?.name || 'MDSG'
     const recent = (selectedJob?.activity_log || []).filter(l => !String(l.action || '').startsWith('__')).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
@@ -1147,7 +1160,7 @@ export default function Home() {
       const res = await fetch('/api/generate-countertop-proposal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, preview: !!previewMode }),
+        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, ctPricingSummary: { bid: Number(ctPs.bid) || 0, cost: (Number(ctPs.cost) || 0) + (Number(ctPs.freight) || 0) + (Number(ctPs.install) || 0) + (Number(ctPs.other) || 0) }, preview: !!previewMode }),
       })
       if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed') }
       const blob = await res.blob()
@@ -2099,8 +2112,14 @@ export default function Home() {
                       {specLib.length > 0 && (
                         <div style={{ margin:'8px 0' }}>
                           <div onClick={()=>setCollapsed(pv=>({ ...pv, lit: !pv.lit }))} style={{ fontSize:11, fontWeight:600, color:'#3C3489', marginBottom:4, cursor:'pointer', userSelect:'none' }}>{isCol('lit') ? '▸' : '▾'} Attach Spec Literature <span style={{ fontWeight:400, color:'#999' }}>({specLib.length} sheets · matches to this job's specs in green{litSelected.length ? ` · ${litSelected.length} selected` : ''})</span></div>
-                          {!isCol('lit') && <div style={{ display:'flex', flexWrap:'wrap', gap:4 }}>
-                            {specLib.map(r => {
+                          {!isCol('lit') && (() => {
+                            const catOf = (r) => (r.category || '').trim() || 'Uncategorized'
+                            const cats = [...new Set(specLib.map(catOf))].sort((a, b) => a === 'Uncategorized' ? 1 : b === 'Uncategorized' ? -1 : a.localeCompare(b))
+                            return cats.map(cat => (
+                            <div key={cat} style={{ marginBottom:6 }}>
+                            {cats.length > 1 && <div style={{ fontSize:9.5, fontWeight:700, color:'#8a86b8', margin:'3px 0' }}>📁 {cat.toUpperCase()}</div>}
+                            <div style={{ display:'flex', flexWrap:'wrap', gap:4 }}>
+                            {specLib.filter(r => catOf(r) === cat).map(r => {
                               const specText = [selectedJob.door_style, selectedJob.cabinet_construction, selectedJob.box_construction, selectedJob.drawer_box].filter(Boolean).join(' ').toLowerCase()
                               const tagList = (r.tags || '').split(',').map(t => t.trim().toLowerCase()).filter(t => t.length > 2)
                               const specFrameless = /frameless/.test(specText), specFramed = !specFrameless && /\bframed\b/.test(specText)
@@ -2118,7 +2137,10 @@ export default function Home() {
                                 </label>
                               )
                             })}
-                          </div>}
+                            </div>
+                            </div>
+                            ))
+                          })()}
                         </div>
                       )}
                       <label style={{ display:'flex', alignItems:'center', gap:8, marginBottom:12, cursor:'pointer', fontSize:12, color:'#555' }}>
@@ -2907,6 +2929,18 @@ export default function Home() {
                         <option value="MDSG">MDSG Team</option>
                         <option value="Greenworks">Greenworks Team</option>
                       </select>
+{/* ══ CT PRICING SUMMARY (manual) ══════════════════ */}
+                      <div style={{ border:'0.5px solid #ddd', borderRadius:10, padding:12, marginBottom:12 }}>
+                        <div style={{ fontSize:12, fontWeight:700, color:'#8B6914', marginBottom:4 }}>COUNTERTOP PRICING SUMMARY</div>
+                        <div style={{ fontSize:10.5, color:'#888', marginBottom:8 }}>Manual entry — saves when you leave a box. If the worksheet below is empty, Bid to GC prints as the countertop proposal total.</div>
+                        <div style={{ display:'flex', gap:10, flexWrap:'wrap', alignItems:'flex-end' }}>
+                          {[['Cost','cost'],['Freight','freight'],['Installation','install'],['Other','other'],['Bid to GC','bid']].map(([label, k]) => (
+                            <div key={k}><label style={{ fontSize:10, color: k==='bid' ? '#3C3489' : '#888', fontWeight:600, display:'block', marginBottom:2 }}>{label}</label>
+                              <input type="number" step="0.01" value={ctPs[k]} onChange={e=>setCtPs(f => ({ ...f, [k]: e.target.value }))} onBlur={()=>saveCtPs(ctPs)} placeholder="—" style={{ width: k==='bid' ? 130 : 110, padding:'5px 8px', border: k==='bid' ? '1px solid #3C3489' : '0.5px solid #ccc', borderRadius:6, fontSize:12, fontWeight: k==='bid' ? 700 : 400, textAlign:'right' }}/></div>
+                          ))}
+                          {(() => { const tc = (Number(ctPs.cost)||0)+(Number(ctPs.freight)||0)+(Number(ctPs.install)||0)+(Number(ctPs.other)||0); const b = Number(ctPs.bid)||0; if (!(tc > 0) && !(b > 0)) return null; const gm = b > 0 && tc > 0 ? (1 - tc/b)*100 : null; return <span style={{ fontSize:11, color:'#555', paddingBottom:7 }}>cost {fmt(tc)}{gm !== null ? ` · GM ${gm.toFixed(1)}%` : ''}</span> })()}
+                        </div>
+                      </div>
 {/* ══ CT MASTER WORKSHEET ══════════════════════════ */}
                       <div style={{ border:'1px solid #e4d7b0', borderRadius:10, padding:12, marginBottom:12, background:'#fffdf6' }}>
                         <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10, flexWrap:'wrap' }}>
@@ -3066,6 +3100,9 @@ export default function Home() {
               <div style={card}>
                 <div style={{ fontWeight:500, marginBottom:6 }}>Spec Literature Library</div>
                 <div style={{ fontSize:12, color:'#888', marginBottom:10 }}>Upload manufacturer literature PDFs once, tag them with the specs they cover (door styles, Framed/Frameless, drawer box types). When generating a proposal, sheets matching that job's specs highlight automatically for attachment.</div>
+                <div style={{ display:'flex', gap:10, alignItems:'center' }}>
+                <input list="lib-cats" value={libCategory} onChange={e=>setLibCategory(e.target.value)} placeholder="Folder (e.g. Countertops)" style={{ padding:'6px 10px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12, width:200 }}/>
+                <datalist id="lib-cats">{[...new Set(specLib.map(r => (r.category || '').trim()).filter(Boolean))].map(c => <option key={c} value={c}/>)}</datalist>
                 <label style={{ padding:'6px 14px', fontSize:12, background:'#3C3489', color:'#fff', borderRadius:6, cursor:'pointer', fontWeight:500 }}>
                   {libUploading ? 'Uploading…' : '⬆ Upload Literature PDF(s)'}
                   <input type="file" accept=".pdf" multiple style={{ display:'none' }} disabled={libUploading} onChange={async e=>{
@@ -3076,27 +3113,39 @@ export default function Home() {
                       const path = `_speclib/${Date.now()}_${clean}`
                       const { error } = await supabase.storage.from('job-files').upload(path, f)
                       if (error) { alert(`${f.name}: ${error.message}`); continue }
-                      await supabase.from('spec_library').insert({ title: f.name.replace(/\.pdf$/i, '').replace(/_/g, ' '), file_path: path, tags: '' })
+                      await supabase.from('spec_library').insert({ title: f.name.replace(/\.pdf$/i, '').replace(/_/g, ' '), file_path: path, tags: '', category: libCategory.trim() || null })
                     }
                     await loadSpecLib(); setLibUploading(false); e.target.value = ''
                   }}/>
                 </label>
+                <span style={{ fontSize:10.5, color:'#999' }}>everything in this upload lands in that folder — leave blank for Uncategorized</span>
+                </div>
               </div>
               <div style={card}>
-                {specLib.map((r, ri) => (
+                {(() => {
+                  const catOf = (r) => (r.category || '').trim() || 'Uncategorized'
+                  const cats = [...new Set(specLib.map(catOf))].sort((a, b) => a === 'Uncategorized' ? 1 : b === 'Uncategorized' ? -1 : a.localeCompare(b))
+                  return cats.map(cat => (
+                    <div key={cat} style={{ marginBottom: 8 }}>
+                      <div onClick={()=>setLibFold(f => ({ ...f, [cat]: !f[cat] }))} style={{ fontSize:11, fontWeight:700, color:'#3C3489', background:'#f0eff9', borderRadius:6, padding:'5px 10px', cursor:'pointer', userSelect:'none' }}>{libFold[cat] ? '▸' : '▾'} 📁 {cat} ({specLib.filter(r => catOf(r) === cat).length})</div>
+                      {!libFold[cat] && specLib.map((r, ri) => catOf(r) !== cat ? null : (
                   <div key={r.id} draggable
                     onDragStart={()=>setLibDragIdx(ri)}
                     onDragOver={e=>e.preventDefault()}
-                    onDrop={async e=>{ e.preventDefault(); if (libDragIdx === null || libDragIdx === ri) return; const arr = [...specLib]; const [moved] = arr.splice(libDragIdx, 1); arr.splice(ri, 0, moved); setSpecLib(arr); setLibDragIdx(null); await Promise.all(arr.map((row, i2) => supabase.from('spec_library').update({ sort_order: i2 + 1 }).eq('id', row.id))) }}
+                    onDrop={async e=>{ e.preventDefault(); if (libDragIdx === null || libDragIdx === ri) return; if (catOf(specLib[libDragIdx]) !== cat) { setLibDragIdx(null); return } const arr = [...specLib]; const [moved] = arr.splice(libDragIdx, 1); arr.splice(ri, 0, moved); setSpecLib(arr); setLibDragIdx(null); await Promise.all(arr.map((row, i2) => supabase.from('spec_library').update({ sort_order: i2 + 1 }).eq('id', row.id))) }}
                     onDragEnd={()=>setLibDragIdx(null)}
                     style={{ display:'flex', gap:8, alignItems:'center', padding:'5px 0', borderTop:'0.5px dotted #eee', fontSize:12, background: libDragIdx === ri ? '#f0eff9' : 'transparent', cursor:'grab' }}>
                     <span style={{ color:'#bbb', fontSize:13, cursor:'grab', userSelect:'none' }}>☰</span>
                     <input defaultValue={r.title} onBlur={async e=>{ if (e.target.value !== r.title) { await supabase.from('spec_library').update({ title: e.target.value }).eq('id', r.id); loadSpecLib() } }} style={{ flex:1, padding:'4px 8px', border:'0.5px solid #e5e5e5', borderRadius:5, fontSize:12, fontWeight:600 }}/>
                     <input defaultValue={r.tags} placeholder="tags: Shaker, Framed, dovetail…" onBlur={async e=>{ if (e.target.value !== r.tags) { await supabase.from('spec_library').update({ tags: e.target.value }).eq('id', r.id); loadSpecLib() } }} style={{ flex:1.4, padding:'4px 8px', border:'0.5px solid #e5e5e5', borderRadius:5, fontSize:11, color:'#3C3489' }}/>
                     <button onClick={async()=>{ const { data } = await supabase.storage.from('job-files').createSignedUrl(r.file_path, 300); if (data?.signedUrl) window.open(data.signedUrl, '_blank') }} style={{ padding:'3px 10px', fontSize:10, background:'#f5f5f3', border:'0.5px solid #ddd', borderRadius:5, cursor:'pointer' }}>View</button>
+                    <input list="lib-cats" defaultValue={r.category || ''} placeholder="folder" onBlur={async e=>{ if (e.target.value !== (r.category || '')) { await supabase.from('spec_library').update({ category: e.target.value.trim() || null }).eq('id', r.id); loadSpecLib() } }} style={{ width:110, padding:'4px 8px', border:'0.5px solid #e5e5e5', borderRadius:5, fontSize:11, color:'#8B6914' }}/>
                     <button onClick={async()=>{ if(!confirm(`Delete "${r.title}" from the library?`)) return; await supabase.storage.from('job-files').remove([r.file_path]); await supabase.from('spec_library').delete().eq('id', r.id); loadSpecLib() }} style={{ background:'none', border:'none', cursor:'pointer', color:'#A32D2D', fontSize:13 }}>✕</button>
                   </div>
-                ))}
+                      ))}
+                    </div>
+                  ))
+                })()}
                 {specLib.length === 0 && <div style={{ fontSize:12, color:'#999' }}>Nothing yet — upload the Leedo literature PDFs to start.</div>}
               </div>
             </div>

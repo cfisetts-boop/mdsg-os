@@ -26,7 +26,7 @@ export async function POST(request) {
     const {
       jobId, totals = {}, propConfig = {}, sender = 'Cole', bidSections = {},
       marginPct = 20, grossCostOverride = 0, notes = '', brandAs = 'mdsg', totalOnly = false, wastePct = 10,
-      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '',
+      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '', ctPricingSummary = null,
     } = await request.json()
 
     let job = null
@@ -79,7 +79,10 @@ export async function POST(request) {
     const cost = Number(grossCostOverride) || 0
     const margin = Math.min(Math.max(Number(marginPct) || 0, 0), 60)
     const sell = cost > 0 ? Math.round((cost / (1 - margin / 100)) * 100) / 100 : 0
-    if (!manualMode && !sell && !ctMasterMode) return Response.json({ error: 'No countertop pricing — fill in the worksheet first' }, { status: 422 })
+    const ctPsBid = Number(ctPricingSummary?.bid) || 0
+    const ctPsCost = Number(ctPricingSummary?.cost) || 0
+    const ctPsMode = !ctMasterMode && !manualMode && ctPsBid > 0
+    if (!manualMode && !sell && !ctMasterMode && !ctPsMode) return Response.json({ error: 'No countertop pricing — fill in the worksheet or the pricing summary first' }, { status: 422 })
     // Typed lines are COST → marked up by margin; a typed SELL total overrides
     // and the displayed lines scale proportionally to sum to it.
     // Manual CT lines print EXACTLY AS TYPED — no markup, no scaling (team decision 10/7)
@@ -242,8 +245,7 @@ export async function POST(request) {
       rgt(fmtMoney(mat + ins), MR, y - 9, { bold:true, size:7.5 })
       y -= 12
     }
-    if (ctMasterMode) {
-      const ctBlock = (label, m, specLine = null) => {
+    const ctBlock = (label, m, specLine = null) => {
         if (!m) return
         box(ML, y - 12, W - 84, 12, sage); box(MR - 84, y - 12, 84, 12, sage)
         txt('BASE PRICE:  ' + label, ML + 8, y - 9, { bold:true, size:7.5 })
@@ -271,6 +273,8 @@ export async function POST(request) {
         rgt('TOTAL', MR - 84, y - 9, { bold:true, size:7 }); rgt(fmtMoney(m.total), MR, y - 9, { bold:true, size:7.5 })
         y -= 12
       }
+    if (ctMasterMode) {
+      
       const specLineFor = (tab) => {
         const o = ctMaster?.[tab] || {}
         const ms = String(o.materialSpec || '').trim(), co = String(o.color || '').trim()
@@ -280,6 +284,8 @@ export async function POST(request) {
       ctBlock('LOCAL FABRICATOR', cmL, specLineFor('local'))
       ctBlock(specLineFor('import') ? 'IMPORT MATERIAL OPTION' : 'IMPORT MATERIAL to MATCH MATERIAL SPEC ABOVE', cmI, specLineFor('import'))
       ctBlock(String(ctMaster?.other?.blockTitle || 'ALTERNATE OPTION').toUpperCase(), cmO, specLineFor('other'))
+    } else if (ctPsMode) {
+      ctBlock('COUNTERTOPS — COMPLETE PER PLANS & SPECIFICATIONS', { rows: [{ label: 'MATERIAL, FABRICATION, TEMPLATE & INSTALLATION', base: ctPsCost, sell: ctPsBid }], subtotal: ctPsBid, taxPct: 0, tax: 0, total: ctPsBid, cost: ctPsCost }, null)
     } else if (manualMode) {
       if (locMat > 0) priceBlock('LOCAL FABRICATOR - MATERIAL', loc.m2, loc.i2)
       if (impMat > 0) priceBlock('IMPORT MATERIAL to MATCH MATERIAL SPEC ABOVE', imp.m2, imp.i2)
