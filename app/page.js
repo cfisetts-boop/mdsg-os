@@ -101,6 +101,10 @@ const emptyShipment = {
 
 export default function Home() {
   const [allJobs, setAllJobs] = useState([])
+  const [unfiledMail, setUnfiledMail] = useState([])
+  const [cabPropNum, setCabPropNum] = useState('')
+  const [ctPropNum, setCtPropNum] = useState('')
+  const [psFields, setPsFields] = useState({ cost: '', freight: '', install: '', other: '', bid: '' })
   const [view, setView] = useState('dashboard')
   const [selectedJob, setSelectedJob] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -156,6 +160,7 @@ export default function Home() {
       setSowRows(rows)
     }
     setSowEditing(false)
+    setPsFields({ cost: selectedJob?.ps_cost ?? '', freight: selectedJob?.ps_freight ?? '', install: selectedJob?.ps_install ?? '', other: selectedJob?.ps_other ?? '', bid: selectedJob?.ps_bid ?? '' })
     setPaRows(Array.isArray(selectedJob?.post_award) ? selectedJob.post_award : null)
     setPaEditing(false)
     if (selectedJob?.id && selectedJob.activity_log === undefined) {
@@ -453,6 +458,7 @@ export default function Home() {
       .select('*, unit_types(*)')
       .order('created_at', { ascending: false })
     if (data) setAllJobs(data)
+    try { const { data: im } = await supabase.from('inbound_mail').select('*').eq('status', 'new').order('created_at', { ascending: false }); setUnfiledMail(im || []) } catch {}
     setLoading(false)
   }, [])
 
@@ -569,7 +575,7 @@ export default function Home() {
     proposalSender, proposalNotes, proposalMargin, proposalGross, proposalFreight, proposalMfrTax,
     proposalSalesTax, applyDiscount, discountPct, hwPieces, hwRate, hideUnitPricing, totalOnly, brandAs,
     priceLeedo, sellLeedo, priceRta, sellRta, installLeedo, installRta, litSelected, bidSections,
-    ctSender, ctWastePct, ctMargin, ctNotes, ctGross, ctLocalInstall, ctImportMat, ctImportInstall,
+    ctSender, ctWastePct, ctMargin, ctNotes, ctGross, ctLocalInstall, ctImportMat, ctImportInstall, cabPropNum, ctPropNum,
     ctMaterialSpec, ctColorSpec, ctAmenities, masterCost, masterTab, breakoutInstall, includeRta, ctMaster, ctTab,
   })
   function applyDraft(d) {
@@ -581,7 +587,7 @@ export default function Home() {
       hwPieces: setHwPieces, hwRate: setHwRate, hideUnitPricing: setHideUnitPricing, totalOnly: setTotalOnly,
       brandAs: setBrandAs, priceLeedo: setPriceLeedo, sellLeedo: setSellLeedo, priceRta: setPriceRta,
       sellRta: setSellRta, installLeedo: setInstallLeedo, installRta: setInstallRta, litSelected: setLitSelected,
-      bidSections: setBidSections, ctSender: setCtSender, ctWastePct: setCtWastePct, ctMargin: setCtMargin,
+      bidSections: setBidSections, ctSender: setCtSender, ctWastePct: setCtWastePct, ctMargin: setCtMargin, cabPropNum: setCabPropNum, ctPropNum: setCtPropNum,
       ctNotes: setCtNotes, ctGross: setCtGross, ctLocalInstall: setCtLocalInstall, ctImportMat: setCtImportMat,
       ctImportInstall: setCtImportInstall, ctMaterialSpec: setCtMaterialSpec, ctColorSpec: setCtColorSpec,
       ctAmenities: setCtAmenities, masterCost: setMasterCost, masterTab: setMasterTab, breakoutInstall: setBreakoutInstall, includeRta: setIncludeRta, ctMaster: setCtMaster, ctTab: setCtTab,
@@ -916,6 +922,15 @@ export default function Home() {
     setCabExporting(false)
   }
 
+  const savePs = async (f) => {
+    if (!selectedJob?.id) return
+    const nn = (x) => x === '' || x === null || x === undefined ? null : Number(x)
+    const upd = { ps_cost: nn(f.cost), ps_freight: nn(f.freight), ps_install: nn(f.install), ps_other: nn(f.other), ps_bid: nn(f.bid) }
+    const { error } = await supabase.from('jobs').update(upd).eq('id', selectedJob.id)
+    if (error) alert('SAVE FAILED — nothing was stored: ' + error.message)
+    else setSelectedJob(j => ({ ...j, ...upd }))
+  }
+
   const logActivity = async (jobId, action) => {
     const user = authProfile?.name || 'MDSG'
     const recent = (selectedJob?.activity_log || []).filter(l => !String(l.action || '').startsWith('__')).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
@@ -1132,7 +1147,7 @@ export default function Home() {
       const res = await fetch('/api/generate-countertop-proposal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, preview: !!previewMode }),
+        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, preview: !!previewMode }),
       })
       if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed') }
       const blob = await res.blob()
@@ -1153,7 +1168,7 @@ export default function Home() {
       const response = await fetch('/api/generate-proposal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobId: selectedJob.id, sender: proposalSender, notes: proposalNotes, marginPct: Number(proposalMargin), grossCostOverride: Number(proposalGross) || 0, salesTaxPct: Number(proposalSalesTax), additionalLineItems, bidSections, freightPassThrough: proposalFreight !== '' ? Number(proposalFreight) : null, mfrTaxPassThrough: proposalMfrTax !== '' ? Number(proposalMfrTax) : null, applyDealerDiscount: applyDiscount, dealerDiscountPct: discountPct, costLeedo: priceLeedo !== '' ? Number(priceLeedo) : null, sellLeedo: sellLeedo !== '' ? Number(sellLeedo) : null, costRta: priceRta !== '' ? Number(priceRta) : null, sellRta: sellRta !== '' ? Number(sellRta) : null, installLeedo: installLeedo !== '' ? Number(installLeedo) : null, installRta: installRta !== '' ? Number(installRta) : null, literaturePaths: litSelected.map(id => (specLib.find(s => s.id === id) || {}).file_path).filter(Boolean), hideUnitPricing, totalOnly, brandAs, hwPieces: Number(hwPieces) || 0, hwRate: Number(hwRate) || 4, master: masterCost, preview: !!previewMode, breakoutInstall, includeRta }),
+        body: JSON.stringify({ jobId: selectedJob.id, sender: proposalSender, notes: proposalNotes, marginPct: Number(proposalMargin), grossCostOverride: Number(proposalGross) || 0, salesTaxPct: Number(proposalSalesTax), additionalLineItems, bidSections, freightPassThrough: proposalFreight !== '' ? Number(proposalFreight) : null, mfrTaxPassThrough: proposalMfrTax !== '' ? Number(proposalMfrTax) : null, applyDealerDiscount: applyDiscount, dealerDiscountPct: discountPct, costLeedo: priceLeedo !== '' ? Number(priceLeedo) : null, sellLeedo: sellLeedo !== '' ? Number(sellLeedo) : null, costRta: priceRta !== '' ? Number(priceRta) : null, sellRta: sellRta !== '' ? Number(sellRta) : null, installLeedo: installLeedo !== '' ? Number(installLeedo) : null, installRta: installRta !== '' ? Number(installRta) : null, literaturePaths: litSelected.map(id => (specLib.find(s => s.id === id) || {}).file_path).filter(Boolean), hideUnitPricing, totalOnly, brandAs, hwPieces: Number(hwPieces) || 0, hwRate: Number(hwRate) || 4, master: masterCost, preview: !!previewMode, breakoutInstall, includeRta, propNum: cabPropNum, pricingSummary: { bid: Number(psFields.bid) || 0, cost: (Number(psFields.cost) || 0) + (Number(psFields.freight) || 0) + (Number(psFields.install) || 0) + (Number(psFields.other) || 0) } }),
       })
       if (!response.ok) { const err = await response.json(); throw new Error(err.error || 'Failed') }
       // Persist the bid sections on the job so they reload next time (needs jobs.proposal_sections jsonb column)
@@ -1412,6 +1427,33 @@ export default function Home() {
                       <button onClick={()=>{ setSelectedJob(j); setView('job-detail') }} style={{ padding:'3px 10px', fontSize:10, background:'#fff', border:'0.5px solid #ccc', borderRadius:5, cursor:'pointer' }}>Review</button>
                       <button onClick={async()=>{ await supabase.from('jobs').update({ pending_review: false, owner: authProfile?.name || null }).eq('id', j.id); await supabase.from('activity_log').insert({ job_id: j.id, user_name: authProfile?.name || 'MDSG', action: 'Inbound RFQ approved to pipeline' }); loadJobs() }} style={{ padding:'3px 10px', fontSize:10, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:5, cursor:'pointer', fontWeight:600 }}>✓ Approve</button>
                       <button onClick={async()=>{ if(!confirm('Dismiss and delete this inbound RFQ?')) return; await supabase.from('jobs').delete().eq('id', j.id); loadJobs() }} style={{ padding:'3px 10px', fontSize:10, background:'#fff', color:'#A32D2D', border:'0.5px solid #A32D2D', borderRadius:5, cursor:'pointer' }}>✕ Dismiss</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!isOutsideSales && unfiledMail.length > 0 && (
+                <div style={{ background:'#f4f0fa', border:'0.5px solid #cfc2e8', borderRadius:10, padding:14, marginBottom:12 }}>
+                  <div onClick={()=>dtog('um')} style={{ fontSize:12, fontWeight:700, color:'#5B3E96', marginBottom:6, cursor:'pointer' }}><DChev k="um"/>📧 Unfiled Email ({unfiledMail.length}) <span style={{ fontWeight:400, fontSize:10, color:'#8a7ab0' }}>— BCC'd to the OS but no job name matched; pick the job and file it</span></div>
+                  {!dashCollapsed.um && unfiledMail.map(m => (
+                    <div key={m.id} style={{ display:'flex', gap:10, alignItems:'center', padding:'5px 0', borderTop:'0.5px dotted #cfc2e8', fontSize:12 }}>
+                      <span style={{ fontWeight:600, flex:1, minWidth:0, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{m.subject || '(no subject)'}</span>
+                      <span style={{ color:'#888', fontSize:11 }}>{m.from_addr}</span>
+                      <span style={{ color:'#aaa', fontSize:10 }}>{fmtD(m.created_at)}</span>
+                      <select id={'um-' + m.id} defaultValue="" style={{ padding:'3px 6px', fontSize:11, border:'0.5px solid #ccc', borderRadius:5, maxWidth:200 }}>
+                        <option value="">— pick job —</option>
+                        {jobs.filter(j => !j.pending_review).map(j => <option key={j.id} value={j.id}>{j.name}</option>)}
+                      </select>
+                      <button onClick={async()=>{
+                        const sel = document.getElementById('um-' + m.id); const jobId = sel?.value
+                        if (!jobId) { alert('Pick a job first'); return }
+                        try {
+                          for (const p of (m.attachments || [])) { const base = String(p).split('/').pop(); await supabase.storage.from('job-files').move(p, `${jobId}/${base}`) }
+                          await supabase.from('inbound_mail').update({ status: 'filed', job_id: jobId }).eq('id', m.id)
+                          await supabase.from('activity_log').insert({ job_id: jobId, user_name: authProfile?.name || 'MDSG', action: `📧 Email filed: ${String(m.subject || '').slice(0, 120)}` })
+                          setUnfiledMail(u => u.filter(x => x.id !== m.id))
+                        } catch (e2) { alert('Filing failed: ' + (e2?.message || e2)) }
+                      }} style={{ padding:'3px 12px', fontSize:11, fontWeight:600, background:'#5B3E96', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>File</button>
+                      <button onClick={async()=>{ if (!confirm('Dismiss this email? Its files stay in storage but it leaves the queue.')) return; await supabase.from('inbound_mail').update({ status: 'dismissed' }).eq('id', m.id); setUnfiledMail(u => u.filter(x => x.id !== m.id)) }} style={{ background:'none', border:'none', cursor:'pointer', color:'#A32D2D', fontSize:12 }}>✕</button>
                     </div>
                   ))}
                 </div>
@@ -1845,22 +1887,28 @@ export default function Home() {
 <div style={card}>
                     <div style={{ fontWeight: 500, marginBottom: 16 }}><Chevron k="ps"/>Pricing Summary</div>
                     {!isCol('ps') && (<>
-                    {[['Manufacturer Gross', selectedJob.manufacturer_gross_cost], ['Freight', selectedJob.freight_cost]].map(([label, value]) => (
-                      <div key={label} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13, borderBottom: '0.5px solid #f0f0ec' }}>
-                        <span style={{ color: '#555' }}>{label}</span><span style={{ fontWeight: 500 }}>{fmt(value)}</span>
+                    <div style={{ fontSize: 10.5, color: '#888', marginBottom: 10 }}>Manual entry — nothing auto-fills these. Saves when you leave a box. If the Master Cost Worksheet below is empty, Bid to GC prints as the proposal total.</div>
+                    {[['Cost', 'cost'], ['Freight', 'freight'], ['Installation', 'install'], ['Other', 'other']].map(([label, k]) => (
+                      <div key={k} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 0', fontSize: 13, borderBottom: '0.5px solid #f0f0ec' }}>
+                        <span style={{ color: '#555' }}>{label}</span>
+                        <input type="number" step="0.01" value={psFields[k]} onChange={e => setPsFields(f => ({ ...f, [k]: e.target.value }))} onBlur={() => savePs(psFields)} placeholder="—" style={{ width: 130, padding: '4px 8px', border: '0.5px solid #ccc', borderRadius: 6, fontSize: 13, textAlign: 'right' }}/>
                       </div>
                     ))}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13, borderBottom: '0.5px solid #f0f0ec', color: '#3B6D11' }}>
-                      <span>Dealer Discount ({((selectedJob.dealer_discount_pct || 0.05) * 100).toFixed(0)}%)</span>
-                      <span style={{ fontWeight: 500 }}>− {fmt((selectedJob.manufacturer_gross_cost || 0) * (selectedJob.dealer_discount_pct || 0.05))}</span>
+                    {(() => { const tc = (Number(psFields.cost) || 0) + (Number(psFields.freight) || 0) + (Number(psFields.install) || 0) + (Number(psFields.other) || 0); return (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 12, color: '#888' }}>
+                        <span>Total Cost</span><span style={{ fontWeight: 600 }}>{fmt(tc)}</span>
+                      </div>
+                    )})()}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0 0', fontSize: 15, fontWeight: 500 }}>
+                      <span>Bid to GC</span>
+                      <input type="number" step="0.01" value={psFields.bid} onChange={e => setPsFields(f => ({ ...f, bid: e.target.value }))} onBlur={() => savePs(psFields)} placeholder="—" style={{ width: 150, padding: '5px 8px', border: '1px solid #3C3489', borderRadius: 6, fontSize: 14, fontWeight: 700, color: '#3C3489', textAlign: 'right' }}/>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0 0', fontSize: 16, fontWeight: 500 }}>
-                      <span>Bid to GC</span><span style={{ color: '#3C3489' }}>{fmt(selectedJob.bid_value)}</span>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', fontSize: 12 }}>
-                      <span style={{ color: '#888' }}>Gross Margin</span>
-                      <span style={{ color: (selectedJob.gross_margin_pct || 0) >= 0.25 ? '#3B6D11' : '#854F0B', fontWeight: 500 }}>{fmtPct(selectedJob.gross_margin_pct)}</span>
-                    </div>
+                    {(() => { const tc = (Number(psFields.cost) || 0) + (Number(psFields.freight) || 0) + (Number(psFields.install) || 0) + (Number(psFields.other) || 0); const b = Number(psFields.bid) || 0; if (!(b > 0)) return null; const gm = tc > 0 ? 1 - tc / b : null; return (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', fontSize: 12 }}>
+                        <span style={{ color: '#888' }}>Gross Margin</span>
+                        <span style={{ color: gm !== null && gm >= 0.25 ? '#3B6D11' : '#854F0B', fontWeight: 500 }}>{gm === null ? '—' : (gm * 100).toFixed(1) + '%'}</span>
+                      </div>
+                    )})()}
                   </>)}
                     </div>
 )}
@@ -1980,8 +2028,8 @@ export default function Home() {
                       <div style={{ border:'1px solid #c9c3e8', borderRadius:10, padding:12, marginBottom:12, background:'#fbfaff' }}>
                         <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10, flexWrap:'wrap' }}>
                           <span style={{ fontSize:12, fontWeight:700, color:'#3C3489' }}>MASTER COST WORKSHEET</span>
-                          {['leedo','rta'].map(tb => (
-                            <button key={tb} onClick={()=>setMasterTab(tb)} style={{ padding:'4px 16px', fontSize:11, fontWeight:700, borderRadius:6, cursor:'pointer', border:'0.5px solid ' + (masterTab===tb ? '#3C3489' : '#ddd'), background: masterTab===tb ? '#3C3489' : '#fff', color: masterTab===tb ? '#fff' : '#555' }}>{tb==='leedo' ? 'LEEDO' : 'IMPORTED RTA'}</button>
+                          {['leedo','rta','other'].map(tb => (
+                            <button key={tb} onClick={()=>setMasterTab(tb)} style={{ padding:'4px 16px', fontSize:11, fontWeight:700, borderRadius:6, cursor:'pointer', border:'0.5px solid ' + (masterTab===tb ? '#3C3489' : '#ddd'), background: masterTab===tb ? '#3C3489' : '#fff', color: masterTab===tb ? '#fff' : '#555' }}>{tb==='leedo' ? 'LEEDO' : tb==='rta' ? 'IMPORTED RTA' : 'OTHER'}</button>
                           ))}
                           <label style={{ marginLeft:'auto', padding:'4px 12px', fontSize:11, background:'#2D7A3A', color:'#fff', borderRadius:6, cursor: masterImporting ? 'wait' : 'pointer', fontWeight:600 }}>
                             {masterImporting ? 'Reading…' : '⬆ Seed from Master Excel'}
@@ -2002,10 +2050,15 @@ export default function Home() {
                           const v = masterCost[masterTab] || {}
                           const set = (k) => (e) => setMasterCost(mc => ({ ...mc, [masterTab]: { ...mc[masterTab], [k]: e.target.value } }))
                           const C = calcMasterClient(v)
+                          const otherTitle = masterTab === 'other' ? (
+                            <div style={{ marginBottom: 8 }}><label style={{ fontSize:10, color:'#888', fontWeight:600, display:'block', marginBottom:2 }}>Block Title (prints as this option's band on the proposal)</label>
+                              <input value={v.blockTitle || ''} placeholder="ALTERNATE OPTION" onChange={set('blockTitle')} style={{ width:260, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12 }}/></div>
+                          ) : null
                           const inM = { width:92, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12 }
                           const lblM = { fontSize:10, color:'#888', fontWeight:600, display:'block', marginBottom:2 }
                           const outM = (x) => <span style={{ fontSize:11.5, color:'#2D7A3A', fontWeight:700 }}>{x != null ? fmt(Math.round(x)) : '—'}</span>
                           return (<>
+                            {otherTitle}
                             <div style={{ fontSize:10, fontWeight:700, color:'#3C3489', letterSpacing:0.5, marginBottom:4 }}>CABINETS</div>
                             <div style={{ display:'flex', gap:10, flexWrap:'wrap', alignItems:'flex-end', marginBottom:6 }}>
                               <div><label style={lblM}>Cabinet Cost $</label><input type="number" min="0" value={v.cabCost} onChange={set('cabCost')} style={{ ...inM, width:110 }}/></div>
@@ -2034,10 +2087,10 @@ export default function Home() {
                               {C && C.inst > 0 && <div style={{ paddingBottom:5 }}>= <b>INSTALL {outM(C.inst)}</b></div>}
                             </div>
                             <div style={{ display:'flex', gap:14, alignItems:'center', background:'#3C3489', borderRadius:8, padding:'8px 12px', marginTop:4 }}>
-                              <span style={{ fontSize:11, fontWeight:700, color:'#fff' }}>{masterTab==='leedo' ? 'LEEDO' : 'RTA'} GRAND TOTAL</span>
+                              <span style={{ fontSize:11, fontWeight:700, color:'#fff' }}>{masterTab==='leedo' ? 'LEEDO' : masterTab==='rta' ? 'RTA' : 'OTHER'} GRAND TOTAL</span>
                               <span style={{ fontSize:16, fontWeight:800, color:'#fff' }}>{C ? fmt(Math.round(C.total)) : '—'}</span>
                               {C && <span style={{ fontSize:10, color:'#c9c3e8' }}>cost {fmt(Math.round(C.cost))} · overall GM {(C.gm * 100).toFixed(1)}%</span>}
-                              {(() => { const o = calcMasterClient(masterCost[masterTab==='leedo' ? 'rta' : 'leedo']); return o ? <span style={{ marginLeft:'auto', fontSize:10, color:'#c9c3e8' }}>{masterTab==='leedo' ? 'RTA' : 'LEEDO'}: {fmt(Math.round(o.total))} — both print on the proposal</span> : <span style={{ marginLeft:'auto', fontSize:10, color:'#c9c3e8' }}>{masterTab==='leedo' ? 'RTA' : 'LEEDO'} empty — single-price proposal</span> })()}
+                              {(() => { const others = ['leedo','rta','other'].filter(t2 => t2 !== masterTab).map(t2 => { const o = calcMasterClient(masterCost[t2]); return o ? `${t2.toUpperCase()}: ${fmt(Math.round(o.total))}` : null }).filter(Boolean); return <span style={{ marginLeft:'auto', fontSize:10, color:'#c9c3e8' }}>{others.length ? others.join(' · ') + ' — all filled options print' : 'other options empty — single-price proposal'}</span> })()}
                             </div>
                             <div style={{ fontSize:10, color:'#999', marginTop:4 }}>Worksheet autosaves with the job. Leave Cabinet Cost blank on both tabs to fall back to the old pricing inputs.</div>
                           </>)
@@ -2088,6 +2141,10 @@ export default function Home() {
                       </label>
                     <div style={{ marginBottom: 12 }}>
                       <label style={lbl}>Sender</label>
+                      <div style={{ marginBottom: 10 }}>
+                        <label style={{ fontSize: 11, color: '#555', display: 'block', marginBottom: 3 }}>PROPOSAL #</label>
+                        <input value={cabPropNum} onChange={e => setCabPropNum(e.target.value)} placeholder="e.g. 2026-041" style={{ width: 160, padding: '7px 10px', border: '0.5px solid #ccc', borderRadius: 6, fontSize: 13 }}/>
+                      </div>
                       <select value={proposalSender} onChange={e => setProposalSender(e.target.value)} style={{ width: '100%', padding: '8px 10px', border: '0.5px solid #ccc', borderRadius: 6, fontSize: 13 }}>
                         <option>Cole</option><option>Pam</option><option>Blake</option>
                       </select>
@@ -2837,6 +2894,10 @@ export default function Home() {
                     </div>
                     <div style={{ marginBottom: 12 }}>
                       <label style={lbl}>Sender</label>
+                      <div style={{ marginBottom: 10 }}>
+                        <label style={{ fontSize: 11, color: '#555', display: 'block', marginBottom: 3 }}>PROPOSAL #</label>
+                        <input value={ctPropNum} onChange={e => setCtPropNum(e.target.value)} placeholder="e.g. 2026-041-CT" style={{ width: 160, padding: '7px 10px', border: '0.5px solid #ccc', borderRadius: 6, fontSize: 13 }}/>
+                      </div>
                       <select value={ctSender} onChange={e=>setCtSender(e.target.value)} style={{ ...inp, width: 180, marginBottom: 12 }}>
                         <option value="Cole">Cole Isetts — Sales Representative</option>
                         <option value="Pam">Pamela Isetts — President</option>
@@ -2864,20 +2925,20 @@ export default function Home() {
                           return (<>
                             <div style={{ display:'flex', gap:10, alignItems:'flex-end', marginBottom:8 }}>
                               <div><label style={lblC}>Total SF</label><input type="number" min="0" value={v.sf} onChange={set('sf')} style={{ ...inC, width:100 }}/></div>
+                              {!(Number(v.sf) > 0) && <span style={{ fontSize:9.5, color:'#8B6914', paddingBottom:7 }}>no SF → each row field is that row's LUMP $ TOTAL</span>}
                               <div><label style={lblC}>Sales Tax %</label><input type="number" step="0.01" min="0" value={v.taxRate} onChange={set('taxRate')} style={{ ...inC, width:80 }}/></div>
-                              {ctTab === 'other' && (<>
-                                <div><label style={lblC}>Block Title</label><input value={v.blockTitle || ''} placeholder="ALTERNATE OPTION" onChange={set('blockTitle')} style={{ ...inC, width:140 }}/></div>
-                                <div><label style={lblC}>Material Spec (this option)</label><input value={v.materialSpec || ''} placeholder="e.g. 3CM GRANITE" onChange={set('materialSpec')} style={{ ...inC, width:150 }}/></div>
-                                <div><label style={lblC}>Color (this option)</label><input value={v.color || ''} placeholder="e.g. Steel Grey" onChange={set('color')} style={{ ...inC, width:130 }}/></div>
-                              </>)}
+                              {ctTab === 'other' && <div><label style={lblC}>Block Title</label><input value={v.blockTitle || ''} placeholder="ALTERNATE OPTION" onChange={set('blockTitle')} style={{ ...inC, width:140 }}/></div>}
+                              <div><label style={lblC}>Material Spec (this option)</label><input value={v.materialSpec || ''} placeholder="e.g. 3CM QUARTZ" onChange={set('materialSpec')} style={{ ...inC, width:150 }}/></div>
+                              <div><label style={lblC}>Color (this option)</label><input value={v.color || ''} placeholder="e.g. Carrara Roma" onChange={set('color')} style={{ ...inC, width:130 }}/></div>
                             </div>
                             {rowDef.map(([label, rk, mk]) => {
                               const r = C?.rows.find(x => x.label === label)
                               return (
                                 <div key={label} style={{ display:'flex', gap:10, alignItems:'flex-end', marginBottom:5 }}>
                                   <span style={{ width:86, fontSize:11, fontWeight:600, color:'#555', paddingBottom:6 }}>{label}</span>
-                                  <div><label style={lblC}>$/SF</label><input type="number" step="0.01" min="0" value={v[rk]} placeholder="blank = omit" onChange={set(rk)} style={inC}/></div>
+                                  <div><label style={lblC}>{Number(v.sf) > 0 ? '$/SF' : 'Lump $ total'}</label><input type="number" step="0.01" min="0" value={v[rk]} placeholder="blank = omit" onChange={set(rk)} style={inC}/></div>
                                   <div><label style={lblC}>Margin (× or %)</label><input type="number" step="0.01" min="1" value={v[mk]} onChange={set(mk)} style={{ ...inC, width:70 }}/></div>
+                                  {(() => { const m = Number(v[mk]); if (!(m > 0)) return null; const mult = m >= 3 ? (m < 95 ? 1 / (1 - m / 100) : 1) : m; return <span style={{ fontSize:9.5, color:'#999', paddingBottom:8, width:110 }}>{m >= 3 ? `reads as ${m}% GM = ×${mult.toFixed(3)}` : `reads as ×${m}`}</span> })()}
                                   {r && <span style={{ fontSize:11.5, color:'#2D7A3A', fontWeight:700, paddingBottom:7 }}>= {fmt(Math.round(r.sell))}</span>}
                                 </div>
                               )

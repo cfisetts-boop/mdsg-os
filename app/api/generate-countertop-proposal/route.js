@@ -26,7 +26,7 @@ export async function POST(request) {
     const {
       jobId, totals = {}, propConfig = {}, sender = 'Cole', bidSections = {},
       marginPct = 20, grossCostOverride = 0, notes = '', brandAs = 'mdsg', totalOnly = false, wastePct = 10,
-      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false,
+      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '',
     } = await request.json()
 
     let job = null
@@ -189,7 +189,8 @@ export async function POST(request) {
     rrow('CONTACT:', job?.gc_contact || '', hTop - 44, { bold:true })
     rrow('TELEPHONE:', job?.gc_phone || '', hTop - 55, { bold:true })
     rrow('EMAIL:', job?.gc_email || '', hTop - 66, { color: blue })
-    box(R1, hBot, R1W, hTop - 66 - hBot)
+    rrow('PROPOSAL #:', propNum ? String(propNum) : '', hTop - 77, { bold:true })
+    box(R1, hBot, R1W, hTop - 77 - hBot)
     y = hBot
 
     // ═ DESCRIPTION band ═
@@ -199,8 +200,8 @@ export async function POST(request) {
 
     // ═ CABINET LINE band ═
     box(ML, y - 12, W, 12, sage)
-    txt('CABINET LINE: ', ML + 2, y - 9, { bold:true, size:7.5 })
-    txt(propConfig.cabinetLine || job?.manufacturer || '', ML + 70, y - 9, { bold:true, size:7.5 })
+    txt('COUNTERTOP SPECIFICATION: ', ML + 2, y - 9, { bold:true, size:7.5 })
+    txt(specMaterial || 'SEE OPTIONS BELOW', ML + 118, y - 9, { bold:true, size:7.5 })
     y -= 12
 
     // ═ SPEC rows: left spec | right units/amenities ═
@@ -270,14 +271,15 @@ export async function POST(request) {
         rgt('TOTAL', MR - 84, y - 9, { bold:true, size:7 }); rgt(fmtMoney(m.total), MR, y - 9, { bold:true, size:7.5 })
         y -= 12
       }
-      ctBlock('LOCAL FABRICATOR', cmL)
-      ctBlock('IMPORT MATERIAL to MATCH MATERIAL SPEC ABOVE', cmI)
-      {
-        const o = ctMaster?.other || {}
-        const oSpec = [o.materialSpec, o.color].filter(s => s && String(s).trim()).map(String)
-        ctBlock(String(o.blockTitle || 'ALTERNATE OPTION').toUpperCase(), cmO,
-          oSpec.length ? 'MATERIAL SPEC: ' + (oSpec[0] || '—') + (oSpec[1] ? '   ·   COLOR: ' + oSpec[1] : '') : null)
+      const specLineFor = (tab) => {
+        const o = ctMaster?.[tab] || {}
+        const ms = String(o.materialSpec || '').trim(), co = String(o.color || '').trim()
+        if (!ms && !co) return null
+        return 'MATERIAL SPEC: ' + (ms || '—') + (co ? '   ·   COLOR: ' + co : '')
       }
+      ctBlock('LOCAL FABRICATOR', cmL, specLineFor('local'))
+      ctBlock(specLineFor('import') ? 'IMPORT MATERIAL OPTION' : 'IMPORT MATERIAL to MATCH MATERIAL SPEC ABOVE', cmI, specLineFor('import'))
+      ctBlock(String(ctMaster?.other?.blockTitle || 'ALTERNATE OPTION').toUpperCase(), cmO, specLineFor('other'))
     } else if (manualMode) {
       if (locMat > 0) priceBlock('LOCAL FABRICATOR - MATERIAL', loc.m2, loc.i2)
       if (impMat > 0) priceBlock('IMPORT MATERIAL to MATCH MATERIAL SPEC ABOVE', imp.m2, imp.i2)
