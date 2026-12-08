@@ -215,7 +215,7 @@ export async function POST(request) {
     validUntil.setDate(validUntil.getDate() + 90)
     const fmtDate  = (d) => d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
     const fmtMoney = (n) => '$' + Math.round(n || 0).toLocaleString()
-    const proposalNum = `${brandAs === 'greenworks' ? 'GW' : 'MDSG'}-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}-${(job.name || 'JOB').substring(0, 3).toUpperCase()}`
+    const proposalNum = (propNum && String(propNum).trim()) || `${brandAs === 'greenworks' ? 'GW' : 'MDSG'}-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}-${(job.name || 'JOB').substring(0, 3).toUpperCase()}`
 
     const boxConst = job.box_construction || ''
     // cabinet_construction is Pam's combined value, e.g. "Frameless-Plywood"
@@ -333,14 +333,18 @@ export async function POST(request) {
     const addrLine = [job.address].filter(Boolean).join('')
     const cszLine  = [job.city, job.state].filter(Boolean).join(', ') + (job.zip ? '  ' + job.zip : '')
     rrow('CUSTOMER:', (job.gc_name || '—').toUpperCase(), hTop, { bold:true })
-    rrow('PROJECT:', (job.name || '').toUpperCase(), hTop - 11, { bold:true })
-    rrow('ADDRESS:', addrLine, hTop - 22, { bold:true })
-    rrow('CITY/STATE/ZIP', cszLine, hTop - 33, { bold:true })
-    rrow('CONTACT:', job.gc_contact || '', hTop - 44, { bold:true })
-    rrow('TELEPHONE:', job.gc_phone || '', hTop - 55, { bold:true })
-    rrow('EMAIL:', job.gc_email || '', hTop - 66, { color: blue })
-    rrow('PROPOSAL #:', propNum ? String(propNum) : '', hTop - 77, { bold:true })
-    box(R1, hBot, R1W, hTop - 77 - hBot)
+    const projFull = (job.name || '').toUpperCase()
+    let projA = projFull, projB = ''
+    if (projFull.length > 34) { const cut = projFull.lastIndexOf(' ', 34); const c = cut > 10 ? cut : 34; projA = projFull.slice(0, c).trim(); projB = projFull.slice(c).trim() }
+    const pOff = projB ? 11 : 0
+    rrow('PROJECT:', projA, hTop - 11, { bold:true })
+    if (projB) rrow('', projB, hTop - 22, { bold:true })
+    rrow('ADDRESS:', addrLine, hTop - 22 - pOff, { bold:true })
+    rrow('CITY/STATE/ZIP', cszLine, hTop - 33 - pOff, { bold:true })
+    rrow('CONTACT:', job.gc_contact || '', hTop - 44 - pOff, { bold:true })
+    rrow('TELEPHONE:', job.gc_phone || '', hTop - 55 - pOff, { bold:true })
+    rrow('EMAIL:', job.gc_email || '', hTop - 66 - pOff, { color: blue })
+    box(R1, hBot, R1W, hTop - 66 - pOff - hBot)
     y = hBot
 
     // ═ DESCRIPTION + CABINET LINE bands ═

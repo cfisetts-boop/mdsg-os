@@ -94,7 +94,7 @@ export async function POST(request) {
     const today = new Date()
     const fmtMoney = (n) => '$' + Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     const dateStr = `${today.getMonth()+1}/${today.getDate()}/${today.getFullYear()}`
-    const proposalNum = `${isGW ? 'GW' : 'MDSG'}-CT-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}${job ? '-' + (job.name || 'JOB').substring(0,3).toUpperCase() : ''}`
+    const proposalNum = (propNum && String(propNum).trim()) || `${isGW ? 'GW' : 'MDSG'}-CT-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}${job ? '-' + (job.name || 'JOB').substring(0,3).toUpperCase() : ''}`
 
     const pdfDoc  = await PDFDocument.create()
     const bold    = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
@@ -140,15 +140,19 @@ export async function POST(request) {
     }
 
     // ═ Title band ═
+    const _valid = new Date(today); _valid.setDate(_valid.getDate() + 90)
     let y = 768
     box(ML, y - 20, W, 20, sage, 1.25)
     ctr(isGW ? 'GREENWORKS RENOVATIONS, LLC' : 'MANUFACTURER DIRECT SALES GROUP, LLC', ML, W, y - 14, { bold:true, size:12 })
     y -= 20
 
-    // ═ Date strip (right) ═
-    box(MR - 150, y - 12, 150, 12)
-    txt('Date:', MR - 146, y - 9, { bold:true, size:6.5 })
-    rgt(dateStr, MR, y - 9, { bold:true, size:6.5 })
+    // ═ Proposal No. / Date / Valid-through strip ═
+    box(ML, y - 12, W - 300, 12); box(MR - 300, y - 12, 150, 12); box(MR - 150, y - 12, 150, 12)
+    txt('Proposal No. ' + proposalNum, ML + 3, y - 9, { bold:true, size:6.5 })
+    txt('Date:', MR - 296, y - 9, { bold:true, size:6.5 })
+    rgt(dateStr, MR - 150, y - 9, { bold:true, size:6.5 })
+    txt('Valid through:', MR - 146, y - 9, { bold:true, size:6.5 })
+    rgt(`${_valid.getMonth()+1}/${_valid.getDate()}/${_valid.getFullYear()}`, MR, y - 9, { bold:true, size:6.5 })
     y -= 12
 
     // ═ Header grid: CONTACT (left) | title+logo (center) | CUSTOMER (right) ═
@@ -186,14 +190,18 @@ export async function POST(request) {
     const addr = job ? [job.address].filter(Boolean).join('') : ''
     const csz  = job ? [job.city, job.state].filter(Boolean).join(', ') + (job.zip ? '  ' + job.zip : '') : ''
     rrow('CUSTOMER:', (job?.gc_name || '—').toUpperCase(), hTop, { bold:true })
-    rrow('PROJECT:', (job?.name || '').toUpperCase(), hTop - 11, { bold:true })
-    rrow('ADDRESS:', addr, hTop - 22, { bold:true })
-    rrow('CITY/STATE/ZIP', csz, hTop - 33, { bold:true })
-    rrow('CONTACT:', job?.gc_contact || '', hTop - 44, { bold:true })
-    rrow('TELEPHONE:', job?.gc_phone || '', hTop - 55, { bold:true })
-    rrow('EMAIL:', job?.gc_email || '', hTop - 66, { color: blue })
-    rrow('PROPOSAL #:', propNum ? String(propNum) : '', hTop - 77, { bold:true })
-    box(R1, hBot, R1W, hTop - 77 - hBot)
+    const projFull = (job?.name || '').toUpperCase()
+    let projA = projFull, projB = ''
+    if (projFull.length > 34) { const cut = projFull.lastIndexOf(' ', 34); const c = cut > 10 ? cut : 34; projA = projFull.slice(0, c).trim(); projB = projFull.slice(c).trim() }
+    const pOff = projB ? 11 : 0
+    rrow('PROJECT:', projA, hTop - 11, { bold:true })
+    if (projB) rrow('', projB, hTop - 22, { bold:true })
+    rrow('ADDRESS:', addr, hTop - 22 - pOff, { bold:true })
+    rrow('CITY/STATE/ZIP', csz, hTop - 33 - pOff, { bold:true })
+    rrow('CONTACT:', job?.gc_contact || '', hTop - 44 - pOff, { bold:true })
+    rrow('TELEPHONE:', job?.gc_phone || '', hTop - 55 - pOff, { bold:true })
+    rrow('EMAIL:', job?.gc_email || '', hTop - 66 - pOff, { color: blue })
+    box(R1, hBot, R1W, hTop - 66 - pOff - hBot)
     y = hBot
 
     // ═ DESCRIPTION band ═
