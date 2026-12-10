@@ -34,8 +34,9 @@ export async function POST(request) {
       const { data } = await supabase.from('jobs').select('*').eq('id', jobId).single()
       job = data
     }
-    const specMaterial = (ctMaterialSpec || '').trim() || propConfig.material || job?.ct_material_spec || ''
-    const specColor    = (ctColor || '').trim() || propConfig.color || job?.ct_color || job?.finish_color || ''
+    const tabFor = (k) => ['local', 'import', 'other'].map(t => ctMaster?.[t]).find(o => o && String(o[k] || '').trim())
+    const specMaterial = String(tabFor('materialSpec')?.materialSpec || '').trim() || (ctMaterialSpec || '').trim() || propConfig.material || job?.ct_material_spec || ''
+    const specColor    = String(tabFor('color')?.color || '').trim() || (ctColor || '').trim() || propConfig.color || job?.ct_color || job?.finish_color || ''
     const specAmen     = (ctAmenities || '').trim() || propConfig.amenities || job?.ct_amenities || ''
 
     const SEC = {

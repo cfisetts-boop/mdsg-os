@@ -2989,10 +2989,7 @@ export default function Home() {
                         })()}
                       </div>
                       <div style={{ display:'flex', gap:10, flexWrap:'wrap', marginBottom:10 }}>
-                        <label style={{ fontSize:11, color:'#555' }}>Material Spec<br/>
-                          <input value={ctMaterialSpec} placeholder="e.g. 2CM QUARTZ" onChange={e=>setCtMaterialSpec(e.target.value)} style={{ ...inp, width:150 }}/></label>
-                        <label style={{ fontSize:11, color:'#555' }}>Color<br/>
-                          <input value={ctColorSpec} placeholder="e.g. CARRARA ROMA or MATCH" onChange={e=>setCtColorSpec(e.target.value)} style={{ ...inp, width:190 }}/></label>
+                        <span style={{ fontSize:10.5, color:'#999', alignSelf:'flex-end', paddingBottom:4 }}>Material spec &amp; color now live on each worksheet tab above — each option prints its own.</span>
                         <label style={{ fontSize:11, color:'#555' }}>Amenities (comma sep)<br/>
                           <input value={ctAmenities} placeholder="type amenities — e.g. Amenity Kitchen, Laundry (10)" onChange={e=>setCtAmenities(e.target.value)} style={{ ...inp, width:220 }}/></label>
                       </div>
