@@ -18,7 +18,7 @@ export async function POST(request) {
       process.env.SUPABASE_SERVICE_ROLE_KEY
     )
 
-    const { jobId, sender = 'Cole', notes, markupMultiplier, marginPct, grossCostOverride, salesTaxPct, bidSections = {}, freightPassThrough = null, mfrTaxPassThrough = null, applyDealerDiscount = true, hwPieces = 0, hwRate = 4.00, hideUnitPricing = false, totalOnly = false, brandAs = 'mdsg', dealerDiscountPct = null, literaturePaths = [], priceLeedo = null, priceRta = null, costLeedo = null, sellLeedo = null, costRta = null, sellRta = null, installLeedo = null, installRta = null, master = null, preview = false, breakoutInstall = false, includeRta = true, pricingSummary = null, propNum = '' } = await request.json()
+    const { jobId, sender = 'Cole', notes, markupMultiplier, marginPct, grossCostOverride, salesTaxPct, bidSections = {}, freightPassThrough = null, mfrTaxPassThrough = null, applyDealerDiscount = true, hwPieces = 0, hwRate = 4.00, hideUnitPricing = false, totalOnly = false, brandAs = 'mdsg', dealerDiscountPct = null, literaturePaths = [], priceLeedo = null, priceRta = null, costLeedo = null, sellLeedo = null, costRta = null, sellRta = null, installLeedo = null, installRta = null, master = null, preview = false, breakoutInstall = false, includeRta = true, pricingSummary = null, propNum = '', additionalLineItems = [] } = await request.json()
 
     const DEFAULT_SECTIONS = {
       includedInBid: 'Sales Tax  |  Delivery to Job Site',
@@ -500,6 +500,17 @@ export async function POST(request) {
       ? (masterTaxPct > 0 ? String(masterTaxPct) : null)
       : (mfrTax > 0 && (grossCost + freight) > 0 ? ((mfrTax / (grossCost + freight)) * 100).toFixed(2).replace(/0$/, '') : (salesTax > 0 ? String(salesTax) : null))
     bandRows2('INCLUDED IN BID:', SEC.includedInBid.split(/\||\n/).map(s => s.trim()).filter(Boolean).map(s => /^sales tax$/i.test(s) && taxPctShown ? `Sales Tax:  ${taxPctShown}%` : s))
+    // ═ ALTERNATES / ADDITIONAL LINE ITEMS ═
+    const alts = (Array.isArray(additionalLineItems) ? additionalLineItems : []).filter(it => it && String(it.description || '').trim() && Number(it.amount))
+    if (alts.length) {
+      ensure(14)
+      box(ML, y - 12, W - PRW, 12, sage); box(MR - PRW, y - 12, PRW, 12, sage)
+      txt('ALTERNATES — ADD TO BASE PRICE IF ACCEPTED', ML + 2, y - 9, { bold:true, size:7.5 })
+      ctr('PRICE', MR - PRW, PRW, y - 9, { bold:true, size:7 })
+      y -= 12
+      for (const it of alts) bandRow(null, String(it.description).toUpperCase(), fmtMoney(Number(it.amount)))
+    }
+
     const anyInstall = (mcL?.inst > 0) || (mcR?.inst > 0) || (mcO?.inst > 0) || instL > 0 || instR > 0 || psMode
     if (!isGW && anyInstall) bandRows2('ASSEMBLY, STAGING & INSTALLATION:', SEC.assembly.split('\n').map(s => s.trim()).filter(Boolean))
     bandRows2('NOT INCLUDED IN BID:', SEC.notIncluded.split('\n').map(s => s.trim()).filter(Boolean).map(s => '- ' + s.replace(/^[-•]\s*/, '')))

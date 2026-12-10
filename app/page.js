@@ -2044,6 +2044,7 @@ export default function Home() {
                           {['leedo','rta','other'].map(tb => (
                             <button key={tb} onClick={()=>setMasterTab(tb)} style={{ padding:'4px 16px', fontSize:11, fontWeight:700, borderRadius:6, cursor:'pointer', border:'0.5px solid ' + (masterTab===tb ? '#3C3489' : '#ddd'), background: masterTab===tb ? '#3C3489' : '#fff', color: masterTab===tb ? '#fff' : '#555' }}>{tb==='leedo' ? 'LEEDO' : tb==='rta' ? 'IMPORTED RTA' : 'OTHER'}</button>
                           ))}
+                          {masterTab !== 'leedo' && <button title="Copies every LEEDO field (cabinets, hardware, install) into this tab so you only change what differs" onClick={()=>{ if (!confirm('Copy all LEEDO worksheet numbers into this tab? Anything typed here is replaced.')) return; setMasterCost(mc => ({ ...mc, [masterTab]: { ...(mc.leedo || {}), blockTitle: mc[masterTab]?.blockTitle || '' } })) }} style={{ padding:'4px 10px', fontSize:10, fontWeight:600, borderRadius:6, cursor:'pointer', border:'0.5px dashed #3C3489', background:'#fff', color:'#3C3489' }}>⧉ Copy from LEEDO</button>}
                           <label style={{ marginLeft:'auto', padding:'4px 12px', fontSize:11, background:'#2D7A3A', color:'#fff', borderRadius:6, cursor: masterImporting ? 'wait' : 'pointer', fontWeight:600 }}>
                             {masterImporting ? 'Reading…' : '⬆ Seed from Master Excel'}
                             <input type="file" accept=".xlsx,.xlsm" style={{ display:'none' }} disabled={masterImporting} onChange={async e=>{
