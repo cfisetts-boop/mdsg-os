@@ -106,6 +106,7 @@ export default function Home() {
   const [ctPropNum, setCtPropNum] = useState('')
   const [psFields, setPsFields] = useState({ cost: '', freight: '', install: '', other: '', bid: '' })
   const [ctPs, setCtPs] = useState({ cost: '', freight: '', install: '', other: '', bid: '' })
+  const [ctAltItems, setCtAltItems] = useState([])
   const [view, setView] = useState('dashboard')
   const [selectedJob, setSelectedJob] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -121,6 +122,9 @@ export default function Home() {
     assembly: 'By Greenworks Renovations under separate contract — Contact: Anthony (Willy) Ramirez  |  619-718-1578  |  greenworksrenovationsllc@gmail.com',
     notIncluded: 'Installation — under separate contract with Greenworks Renovations\nPlumbing connections, faucets, undermount sink brackets\nTile backsplash installation or materials\nModel unit "Out of Phase" delivery',
     bottomNotes: 'Final price subject to approved shop drawings. All quantities are estimated — field measurements and approved shop drawings will prevail.',
+    generalNotes: '- Installation:\n- Davis Bacon Wages are NOT Included\n- OCIP/CCIP Insurance NOT Included\n- Backing of any kind is NOT Included',
+    thankYou: '**Thank you for the opportunity to submit our proposal.**\nUnit pricing will be honored for 90 days from the date of proposal.\nAll quantities are estimated, final field measurements and approved Shop Drawings will prevail.',
+    signatureLabel: 'Customer Signature & Date',
   }
   const [ctSender,      setCtSender]      = useState('Cole')
   const [ctWastePct,    setCtWastePct]    = useState(10)
@@ -133,6 +137,8 @@ export default function Home() {
     assembly: 'By Greenworks Renovations under separate contract — Contact: Anthony (Willy) Ramirez  |  619-718-1578  |  greenworksrenovationsllc@gmail.com',
     notIncluded: 'Installation — under separate contract with Greenworks Renovations\nAttic stock, locks, labor, shims, screws, supports, grommets, castors, blocking or backing\nCrown molding, scribe or base shoe unless included in writing\nRecessed linen cabinets, desks, entry benches, floating shelves or undercabinet lighting unless included in writing\nModel unit "Out of Phase" delivery',
     bottomNotes: 'Final price subject to approved shop drawings. The first red-line revision is free — subsequent revisions subject to additional fees.',
+    thankYou: '**Thank you for the opportunity to submit our proposal.**\nUnit pricing will be honored for 90 days from the date of proposal.\nAll quantities are estimated, final field measurements and approved Shop Drawings will prevail.\n**Any new or increased tariffs enacted after the proposal date are a pass-through cost to the customer.**\n**Once materials are delivered, the General Contractor is responsible for any and all damage.**',
+    signatureLabel: 'Customer Signature & Date',
     aliases: '',
   }
   const [bidSections, setBidSections] = useState(DEFAULT_BID_SECTIONS)
@@ -554,6 +560,7 @@ export default function Home() {
       })
       setEditUnitTypes(mergeUnitTypes(selectedJob.unit_types || []))
       setAdditionalLineItems([])
+      setCtAltItems([])
       setEditingProposal(false)
       setConfirmDelete(false)
       setCtSavedData(null)
@@ -579,7 +586,7 @@ export default function Home() {
     proposalSender, proposalNotes, proposalMargin, proposalGross, proposalFreight, proposalMfrTax,
     proposalSalesTax, applyDiscount, discountPct, hwPieces, hwRate, hideUnitPricing, totalOnly, brandAs,
     priceLeedo, sellLeedo, priceRta, sellRta, installLeedo, installRta, litSelected, bidSections,
-    ctSender, ctWastePct, ctMargin, ctNotes, ctGross, ctLocalInstall, ctImportMat, ctImportInstall, cabPropNum, ctPropNum,
+    ctSender, ctWastePct, ctMargin, ctNotes, ctGross, ctLocalInstall, ctImportMat, ctImportInstall, cabPropNum, ctPropNum, additionalLineItems, ctAltItems, ctBidSections,
     ctMaterialSpec, ctColorSpec, ctAmenities, masterCost, masterTab, breakoutInstall, includeRta, ctMaster, ctTab,
   })
   function applyDraft(d) {
@@ -591,7 +598,7 @@ export default function Home() {
       hwPieces: setHwPieces, hwRate: setHwRate, hideUnitPricing: setHideUnitPricing, totalOnly: setTotalOnly,
       brandAs: setBrandAs, priceLeedo: setPriceLeedo, sellLeedo: setSellLeedo, priceRta: setPriceRta,
       sellRta: setSellRta, installLeedo: setInstallLeedo, installRta: setInstallRta, litSelected: setLitSelected,
-      bidSections: setBidSections, ctSender: setCtSender, ctWastePct: setCtWastePct, ctMargin: setCtMargin, cabPropNum: setCabPropNum, ctPropNum: setCtPropNum,
+      bidSections: setBidSections, ctSender: setCtSender, ctWastePct: setCtWastePct, ctMargin: setCtMargin, cabPropNum: setCabPropNum, ctPropNum: setCtPropNum, additionalLineItems: setAdditionalLineItems, ctAltItems: setCtAltItems, ctBidSections: setCtBidSections,
       ctNotes: setCtNotes, ctGross: setCtGross, ctLocalInstall: setCtLocalInstall, ctImportMat: setCtImportMat,
       ctImportInstall: setCtImportInstall, ctMaterialSpec: setCtMaterialSpec, ctColorSpec: setCtColorSpec,
       ctAmenities: setCtAmenities, masterCost: setMasterCost, masterTab: setMasterTab, breakoutInstall: setBreakoutInstall, includeRta: setIncludeRta, ctMaster: setCtMaster, ctTab: setCtTab,
@@ -1160,7 +1167,7 @@ export default function Home() {
       const res = await fetch('/api/generate-countertop-proposal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, ctPricingSummary: { bid: Number(ctPs.bid) || 0, cost: (Number(ctPs.cost) || 0) + (Number(ctPs.freight) || 0) + (Number(ctPs.install) || 0) + (Number(ctPs.other) || 0) }, preview: !!previewMode }),
+        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, additionalLineItems: ctAltItems, ctPricingSummary: { bid: Number(ctPs.bid) || 0, cost: (Number(ctPs.cost) || 0) + (Number(ctPs.freight) || 0) + (Number(ctPs.install) || 0) + (Number(ctPs.other) || 0) }, preview: !!previewMode }),
       })
       if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed') }
       const blob = await res.blob()
@@ -2110,6 +2117,22 @@ export default function Home() {
                           </>)
                         })()}
                       </div>
+
+                      <div style={{ margin:'10px 0', border:'0.5px solid #ddd', borderRadius:8, padding:10 }}>
+                        <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:6 }}>
+                          <span style={{ fontSize:11, fontWeight:700, color:'#3C3489' }}>ALTERNATES / OPTIONS (cabinet proposal)</span>
+                          <span style={{ fontSize:10, color:'#999' }}>price base lowest — these print as a separate band · negative $ = deduct</span>
+                          <button onClick={() => setAdditionalLineItems(p => [...p, { description: '', amount: 0 }])} style={{ marginLeft:'auto', fontSize:10, padding:'3px 10px', background:'#f0eff9', border:'0.5px solid #3C3489', color:'#3C3489', borderRadius:6, cursor:'pointer', fontWeight:600 }}>+ Add alternate</button>
+                        </div>
+                        {additionalLineItems.length === 0 && <div style={{ fontSize:10.5, color:'#bbb' }}>None — base price only</div>}
+                        {additionalLineItems.map((item, i) => (
+                          <div key={i} style={{ display:'flex', gap:6, marginBottom:4 }}>
+                            <input placeholder="e.g. ALT 1 — Under-cabinet lighting at all units" value={item.description} onChange={e => setAdditionalLineItems(p => p.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} style={{ flex:1, padding:'5px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12 }}/>
+                            <input type="number" placeholder="$ (− = deduct)" value={item.amount || ''} onChange={e => setAdditionalLineItems(p => p.map((x, j) => j === i ? { ...x, amount: Number(e.target.value) } : x))} style={{ width:110, padding:'5px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12, textAlign:'right' }}/>
+                            <button onClick={() => setAdditionalLineItems(p => p.filter((_, j) => j !== i))} style={{ background:'none', border:'none', cursor:'pointer', color:'#A32D2D', fontSize:13 }}>✕</button>
+                          </div>
+                        ))}
+                      </div>
                       {specLib.length > 0 && (
                         <div style={{ margin:'8px 0' }}>
                           <div onClick={()=>setCollapsed(pv=>({ ...pv, lit: !pv.lit }))} style={{ fontSize:11, fontWeight:600, color:'#3C3489', marginBottom:4, cursor:'pointer', userSelect:'none' }}>{isCol('lit') ? '▸' : '▾'} Attach Spec Literature <span style={{ fontWeight:400, color:'#999' }}>({specLib.length} sheets · matches to this job's specs in green{litSelected.length ? ` · ${litSelected.length} selected` : ''})</span></div>
@@ -2177,6 +2200,8 @@ export default function Home() {
                       ['assembly', 'Assembly, Staging & Installation', 48],
                       ['notIncluded', 'Not Included in Bid (one bullet per line)', 90],
                       ['bottomNotes', 'Proposal Notes (bottom of PDF)', 48],
+                      ['thankYou', 'Thank-you / terms footer (one line each — wrap a line in ** for bold)', 70],
+                      ['signatureLabel', 'Signature line label', 24],
                       ['aliases', 'Unit Name Aliases — merge quote names into takeoff names (QUOTE NAME=TAKEOFF NAME, one per line, e.g. UNIT B=UNIT X-B)', 40],
                     ].map(([key, label, h]) => (
                       <div key={key} style={{ marginBottom: 12 }}>
@@ -3001,6 +3026,22 @@ export default function Home() {
                           <input type="checkbox" checked={brandAs==='greenworks'} onChange={e=>setBrandAs(e.target.checked?'greenworks':'mdsg')} style={{ width:14, height:14 }}/> Greenworks umbrella
                         </label>
                       </div>
+
+                      <div style={{ margin:'10px 0', border:'0.5px solid #ddd', borderRadius:8, padding:10 }}>
+                        <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:6 }}>
+                          <span style={{ fontSize:11, fontWeight:700, color:'#3C3489' }}>ALTERNATES / OPTIONS (countertop proposal)</span>
+                          <span style={{ fontSize:10, color:'#999' }}>price base lowest — these print as a separate band · negative $ = deduct</span>
+                          <button onClick={() => setCtAltItems(p => [...p, { description: '', amount: 0 }])} style={{ marginLeft:'auto', fontSize:10, padding:'3px 10px', background:'#f0eff9', border:'0.5px solid #3C3489', color:'#3C3489', borderRadius:6, cursor:'pointer', fontWeight:600 }}>+ Add alternate</button>
+                        </div>
+                        {ctAltItems.length === 0 && <div style={{ fontSize:10.5, color:'#bbb' }}>None — base price only</div>}
+                        {ctAltItems.map((item, i) => (
+                          <div key={i} style={{ display:'flex', gap:6, marginBottom:4 }}>
+                            <input placeholder="e.g. ALT 1 — Under-cabinet lighting at all units" value={item.description} onChange={e => setCtAltItems(p => p.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} style={{ flex:1, padding:'5px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12 }}/>
+                            <input type="number" placeholder="$ (− = deduct)" value={item.amount || ''} onChange={e => setCtAltItems(p => p.map((x, j) => j === i ? { ...x, amount: Number(e.target.value) } : x))} style={{ width:110, padding:'5px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12, textAlign:'right' }}/>
+                            <button onClick={() => setCtAltItems(p => p.filter((_, j) => j !== i))} style={{ background:'none', border:'none', cursor:'pointer', color:'#A32D2D', fontSize:13 }}>✕</button>
+                          </div>
+                        ))}
+                      </div>
                       <label style={lbl}>Notes (appears on proposal)</label>
                       <textarea value={ctNotes} onChange={e=>setCtNotes(e.target.value)} style={{ width:'100%', padding:'7px 10px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11, height:52, resize:'vertical', fontFamily:'inherit', marginBottom:4 }}/>
                     </div>
@@ -3009,6 +3050,9 @@ export default function Home() {
                       ['assembly', 'Assembly, Staging & Installation', 44],
                       ['notIncluded', 'Not Included in Bid (one bullet per line)', 80],
                       ['bottomNotes', 'Proposal Notes', 44],
+                      ['generalNotes', 'General Notes (one per line)', 60],
+                      ['thankYou', 'Thank-you / terms footer (one line each — wrap a line in ** for bold)', 56],
+                      ['signatureLabel', 'Signature line label', 24],
                     ].map(([key, label, h]) => (
                       <div key={key} style={{ marginBottom: 10 }}>
                         <label style={lbl}>{label}</label>

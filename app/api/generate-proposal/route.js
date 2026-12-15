@@ -37,6 +37,8 @@ export async function POST(request) {
       assembly:      (bidSections.assembly      ?? DEFAULT_SECTIONS.assembly),
       notIncluded:   (bidSections.notIncluded   ?? DEFAULT_SECTIONS.notIncluded),
       bottomNotes:   (bidSections.bottomNotes   ?? DEFAULT_SECTIONS.bottomNotes),
+      thankYou:      (bidSections.thankYou ?? '**Thank you for the opportunity to submit our proposal.**\nUnit pricing will be honored for 90 days from the date of proposal.\nAll quantities are estimated, final field measurements and approved Shop Drawings will prevail.\n**Any new or increased tariffs enacted after the proposal date are a pass-through cost to the customer.**\n**Once materials are delivered, the General Contractor is responsible for any and all damage.**'),
+      signatureLabel: (bidSections.signatureLabel ?? 'Customer Signature & Date'),
     }
     const salesTax = (salesTaxPct !== undefined && salesTaxPct !== null) ? Number(salesTaxPct) : 9.15
     if (!jobId) return Response.json({ error: 'Job ID required' }, { status: 400 })
@@ -214,7 +216,7 @@ export async function POST(request) {
     const validUntil = new Date(today)
     validUntil.setDate(validUntil.getDate() + 90)
     const fmtDate  = (d) => d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
-    const fmtMoney = (n) => '$' + Math.round(n || 0).toLocaleString()
+    const fmtMoney = (n) => ((n || 0) < 0 ? '-$' : '$') + Math.abs(Math.round(n || 0)).toLocaleString()
     const proposalNum = (propNum && String(propNum).trim()) || `${brandAs === 'greenworks' ? 'GW' : 'MDSG'}-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}-${(job.name || 'JOB').substring(0, 3).toUpperCase()}`
 
     const boxConst = job.box_construction || ''
@@ -505,7 +507,7 @@ export async function POST(request) {
     if (alts.length) {
       ensure(14)
       box(ML, y - 12, W - PRW, 12, sage); box(MR - PRW, y - 12, PRW, 12, sage)
-      txt('ALTERNATES — ADD TO BASE PRICE IF ACCEPTED', ML + 2, y - 9, { bold:true, size:7.5 })
+      txt('ALTERNATES / OPTIONS — ADD OR DEDUCT FROM BASE PRICE IF ACCEPTED', ML + 2, y - 9, { bold:true, size:7.5 })
       ctr('PRICE', MR - PRW, PRW, y - 9, { bold:true, size:7 })
       y -= 12
       for (const it of alts) bandRow(null, String(it.description).toUpperCase(), fmtMoney(Number(it.amount)))
@@ -539,15 +541,15 @@ export async function POST(request) {
 
     // ═ Thank-you + signature ═
     ensure(50)
-    const tH = 50
+    const tyLines = String(SEC.thankYou).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 6)
+    const tH = Math.max(50, tyLines.length * 8 + 10)
     box(ML, y - tH, half, tH); box(ML + half, y - tH, W - half, tH)
-    txt('**Thank you for the opportunity to submit our proposal.**', ML + 2, y - 9, { size:6 })
-    txt('Unit pricing will be honored for 90 days from the date of proposal.', ML + 2, y - 17, { size:6 })
-    txt('All quantities are estimated, final field measurements and approved Shop Drawings will prevail.', ML + 2, y - 25, { size:6 })
-    txt('Any new or increased tariffs enacted after the proposal date are a pass-through cost to the customer.', ML + 2, y - 33, { size:6, bold:true })
-    txt('Once materials are delivered, the General Contractor is responsible for any and all damage.', ML + 2, y - 41, { size:6, bold:true })
+    tyLines.forEach((ln, li) => {
+      const isB = /^\*\*.*\*\*$/.test(ln)
+      txt(ln.replace(/\*\*/g, ''), ML + 2, y - 9 - li * 8, { size:6, bold: isB || li === 0 })
+    })
     line2(ML + half + 10, y - tH + 10, MR - 10, y - tH + 10, 0.5)
-    ctr('Customer Signature & Date', ML + half, W - half, y - tH + 3, { size:6.5 })
+    ctr(SEC.signatureLabel, ML + half, W - half, y - tH + 3, { size:6.5 })
     y -= tH
 
     // ═ Corporate footer bands ═

@@ -26,7 +26,7 @@ export async function POST(request) {
     const {
       jobId, totals = {}, propConfig = {}, sender = 'Cole', bidSections = {},
       marginPct = 20, grossCostOverride = 0, notes = '', brandAs = 'mdsg', totalOnly = false, wastePct = 10,
-      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '', ctPricingSummary = null,
+      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '', ctPricingSummary = null, additionalLineItems = [],
     } = await request.json()
 
     let job = null
@@ -44,6 +44,8 @@ export async function POST(request) {
       notIncluded: bidSections.notIncluded ?? 'Material Storage',
       generalNotes: bidSections.generalNotes ?? '- Installation:\n- Davis Bacon Wages are NOT Included\n- OCIP/CCIP Insurance NOT Included\n- Backing of any kind is NOT Included',
       bottomNotes: bidSections.bottomNotes ?? 'Final Price subject to Approved Shop Drawings',
+      thankYou: bidSections.thankYou ?? '**Thank you for the opportunity to submit our proposal.**\nUnit pricing will be honored for 90 days from the date of proposal.\nAll quantities are estimated, final field measurements and approved Shop Drawings will prevail.',
+      signatureLabel: bidSections.signatureLabel ?? 'Customer Signature & Date',
     }
 
     // ── Pricing ─────────────────────────────────────────────────────────────
@@ -93,7 +95,7 @@ export async function POST(request) {
 
     const isGW = brandAs === 'greenworks'
     const today = new Date()
-    const fmtMoney = (n) => '$' + Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    const fmtMoney = (n) => (Number(n) < 0 ? '-$' : '$') + Math.abs(Number(n)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     const dateStr = `${today.getMonth()+1}/${today.getDate()}/${today.getFullYear()}`
     const proposalNum = (propNum && String(propNum).trim()) || `${isGW ? 'GW' : 'MDSG'}-CT-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}${job ? '-' + (job.name || 'JOB').substring(0,3).toUpperCase() : ''}`
 
@@ -314,6 +316,22 @@ export async function POST(request) {
         y -= 11
       }
     }
+    // ═ ALTERNATES / OPTIONS ═
+    {
+      const alts = (Array.isArray(additionalLineItems) ? additionalLineItems : []).filter(it => it && String(it.description || '').trim() && Number(it.amount))
+      if (alts.length) {
+        box(ML, y - 12, W - 84, 12, sage); box(MR - 84, y - 12, 84, 12, sage)
+        txt('ALTERNATES / OPTIONS — ADD OR DEDUCT FROM BASE PRICE IF ACCEPTED', ML + 8, y - 9, { bold:true, size:7 })
+        ctr('PRICE', MR - 84, 84, y - 9, { bold:true, size:7 })
+        y -= 12
+        for (const it of alts) {
+          box(ML, y - 12, W - 84, 12); box(MR - 84, y - 12, 84, 12)
+          txt(String(it.description).toUpperCase(), ML + 8, y - 9, { size:7 })
+          rgt(fmtMoney(Number(it.amount)), MR - 4, y - 9, { bold:true, size:7 })
+          y -= 12
+        }
+      }
+    }
     bandRows('INCLUDED IN BID:', SEC.includedInBid.split(/\||\n/).map(s => s.trim()).filter(Boolean))
     bandRows('NOT INCLUDED IN BID:', SEC.notIncluded.split(/\||\n/).map(s => s.trim()).filter(Boolean).map(s => s.toUpperCase()))
 
@@ -347,13 +365,15 @@ export async function POST(request) {
     y -= nH
 
     // ═ Thank-you + signature cell ═
-    const tH = 34
+    const tyLines = String(SEC.thankYou).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 5)
+    const tH = Math.max(34, tyLines.length * 8 + 10)
     box(ML, y - tH, half, tH); box(ML + half, y - tH, W - half, tH)
-    txt('**Thank you for the opportunity to submit our proposal.**', ML + 2, y - 9, { size:6 })
-    txt('Unit pricing will be honored for 90 days from the date of proposal.', ML + 2, y - 17, { size:6 })
-    txt('All quantities are estimated, final field measurements and approved Shop Drawings will prevail.', ML + 2, y - 25, { size:6 })
+    tyLines.forEach((ln, li) => {
+      const isB = /^\*\*.*\*\*$/.test(ln)
+      txt(ln.replace(/\*\*/g, ''), ML + 2, y - 9 - li * 8, { size:6, bold: isB || li === 0 })
+    })
     line(ML + half + 10, y - tH + 10, MR - 10, y - tH + 10, 0.5)
-    ctr('Customer Signature & Date', ML + half, W - half, y - tH + 3, { size:6.5 })
+    ctr(SEC.signatureLabel, ML + half, W - half, y - tH + 3, { size:6.5 })
     y -= tH
 
     // ═ Corporate footer bands ═
