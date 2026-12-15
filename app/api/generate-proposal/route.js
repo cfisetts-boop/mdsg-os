@@ -179,10 +179,14 @@ export async function POST(request) {
       const cost = totalCost + hwCost + freightM + inst
       return { cabSell, hwSell, inst, total, cost }
     }
+    // hardware allowance flows from LEEDO to any option left blank
+    const hwFB = (m) => m && !(Number(m.hwPieces) > 0) && master?.leedo && Number(master.leedo.hwPieces) > 0
+      ? { ...m, hwPieces: master.leedo.hwPieces, hwEach: master.leedo.hwEach, hwMargin: master.leedo.hwMargin } : m
     const mcL = calcMaster(master?.leedo)
-    const mcR = includeRta === false ? null : calcMaster(master?.rta)
-    const mcO = calcMaster(master?.other)
-    const masterMode = !!(mcL || mcR || mcO)
+    const mcR = includeRta === false ? null : calcMaster(hwFB(master?.rta))
+    const mcO = calcMaster(hwFB(master?.other))
+    const mcO2 = calcMaster(hwFB(master?.other2))
+    const masterMode = !!(mcL || mcR || mcO || mcO2)
     const psBid = Number(pricingSummary?.bid) || 0
     const psCost = Number(pricingSummary?.cost) || 0
     const psMode = !masterMode && psBid > 0
@@ -198,15 +202,15 @@ export async function POST(request) {
 
     // Persist OS-side financials — dashboard prefers these over Monday columns
     await supabase.from('jobs').update({
-      os_bid_value: Math.round((masterMode ? (mcL || mcR || mcO).total : psMode ? psBid : leedoTotal) * 100) / 100,
+      os_bid_value: Math.round((masterMode ? (mcL || mcR || mcO || mcO2).total : psMode ? psBid : leedoTotal) * 100) / 100,
       ...((sL > 0 || cL > 0) ? { price_leedo: leedoTotal } : {}),
       price_rta: rtaBid > 0 ? rtaTotal : null,
       price_leedo_cost: cL > 0 ? cL : null,
       price_rta_cost: cR > 0 ? cR : null,
       price_leedo_install: instL > 0 ? instL : null,
       price_rta_install: instR > 0 ? instR : null,
-      os_cost_value: masterMode ? Math.round((mcL || mcR || mcO).cost * 100) / 100 : psMode ? psCost : (cL > 0 ? cL : Math.round((netCost + hwCost + freight + mfrTax) * 100) / 100),
-      os_margin_pct: masterMode ? Math.round((1 - (mcL || mcR || mcO).cost / (mcL || mcR || mcO).total) * 1000) / 10 : psMode ? (psCost > 0 ? Math.round((1 - psCost / psBid) * 1000) / 10 : null) : (cL > 0 && displayBid > 0 ? Math.round((1 - cL / displayBid) * 1000) / 10 : (mPct > 0 && mPct < 95 ? mPct : null)),
+      os_cost_value: masterMode ? Math.round((mcL || mcR || mcO || mcO2).cost * 100) / 100 : psMode ? psCost : (cL > 0 ? cL : Math.round((netCost + hwCost + freight + mfrTax) * 100) / 100),
+      os_margin_pct: masterMode ? Math.round((1 - (mcL || mcR || mcO || mcO2).cost / (mcL || mcR || mcO || mcO2).total) * 1000) / 10 : psMode ? (psCost > 0 ? Math.round((1 - psCost / psBid) * 1000) / 10 : null) : (cL > 0 && displayBid > 0 ? Math.round((1 - cL / displayBid) * 1000) / 10 : (mPct > 0 && mPct < 95 ? mPct : null)),
     }).eq('id', jobId)
     // Margin kept internal only — logged to activity but never shown on PDF
     const hardwareCost = hwCost
@@ -375,7 +379,7 @@ export async function POST(request) {
       ['EST. DELIVERY:',     job.est_delivery || '—'],
       ['NO. OF DELIVERIES:', job.deliveries_count || job.num_deliveries || '—'],
       ['TOTAL CABINETS:',    Number(job.total_cabinets_override) > 0 ? Number(job.total_cabinets_override).toLocaleString() : totalCabsDisplay.toLocaleString()],
-      ['HARDWARE ALLOW.:',   masterMode ? ((mcL || mcR || mcO).hwSell > 0 ? fmtMoney((mcL || mcR || mcO).hwSell) : 'Not included') : psMode ? 'Included' : (hwToGC > 0 ? fmtMoney(hwToGC) : 'Not included')],
+      ['HARDWARE ALLOW.:',   masterMode ? ((mcL || mcR || mcO || mcO2).hwSell > 0 ? fmtMoney((mcL || mcR || mcO || mcO2).hwSell) : 'Not included') : psMode ? 'Included' : (hwToGC > 0 ? fmtMoney(hwToGC) : 'Not included')],
     ]
     const SLW = 110, SVW = 230, RLW2 = 120
     const nSpec = Math.max(specL.length, specR.length)
@@ -453,7 +457,8 @@ export async function POST(request) {
       }
       masterBlock('LEEDO — DOMESTIC MANUFACTURED', mcL, 'INSTALLATION')
       masterBlock('IMPORTED RTA — TO MATCH SPECIFICATIONS ABOVE', mcR, 'ASSEMBLY, STAGING & INSTALLATION')
-      masterBlock(String(master?.other?.blockTitle || 'ALTERNATE OPTION').toUpperCase(), mcO, 'INSTALLATION')
+      masterBlock(String(master?.other?.blockTitle || 'ALTERNATE OPTION 1').toUpperCase(), mcO, 'INSTALLATION')
+      masterBlock(String(master?.other2?.blockTitle || 'ALTERNATE OPTION 2').toUpperCase(), mcO2, 'INSTALLATION')
     } else if (psMode) {
       baseBand('CABINETS — COMPLETE PER PLANS & SPECIFICATIONS')
       bandRow(null, null, fmtMoney(psBid), { rl: 'TOTAL', rlBold: true })
@@ -513,7 +518,7 @@ export async function POST(request) {
       for (const it of alts) bandRow(null, String(it.description).toUpperCase(), fmtMoney(Number(it.amount)))
     }
 
-    const anyInstall = (mcL?.inst > 0) || (mcR?.inst > 0) || (mcO?.inst > 0) || instL > 0 || instR > 0 || psMode
+    const anyInstall = (mcL?.inst > 0) || (mcR?.inst > 0) || (mcO?.inst > 0) || (mcO2?.inst > 0) || instL > 0 || instR > 0 || psMode
     if (!isGW && anyInstall) bandRows2('ASSEMBLY, STAGING & INSTALLATION:', SEC.assembly.split('\n').map(s => s.trim()).filter(Boolean))
     bandRows2('NOT INCLUDED IN BID:', SEC.notIncluded.split('\n').map(s => s.trim()).filter(Boolean).map(s => '- ' + s.replace(/^[-•]\s*/, '')))
 

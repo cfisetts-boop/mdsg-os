@@ -56,6 +56,15 @@ export async function POST(request) {
     const normMargin = (x) => { const n2 = num(x); if (!n2) return 1; return n2 >= 3 ? (n2 < 95 ? 1 / (1 - n2 / 100) : 1) : n2 }
     const calcCt = (v) => {
       if (!v) return null
+      if (Array.isArray(v.rows)) {
+        // 12/15 worksheet: lump COST / SELL per named line
+        const rows = v.rows.map(r => ({ label: String(r.label || '').trim().toUpperCase() || 'LINE', cost: num(r.cost), sell: num(r.sell) })).filter(r => r.sell > 0)
+        if (!rows.length) return null
+        const subtotal = rows.reduce((s, r) => s + r.sell, 0)
+        const cost = rows.reduce((s, r) => s + r.cost, 0)
+        const taxPct = num(v.taxRate), tax = subtotal * taxPct / 100, total = subtotal + tax
+        return { rows, subtotal, taxPct, tax, total, cost }
+      }
       const sf = num(v.sf)
       const mkRow = (label, rate, marginX) => {
         const r = num(rate); if (!(r > 0)) return null

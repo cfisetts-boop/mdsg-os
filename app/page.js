@@ -64,6 +64,14 @@ const OWNER_EMAILS = { Cole: 'cole@mdsgcabinets.com', Pam: 'pam@mdsgcabinets.com
 const calcCtClient = (v) => {
   if (!v || typeof v !== 'object') return null
   const n = (x) => Number(x) > 0 ? Number(x) : 0
+  if (Array.isArray(v.rows)) {
+    const rows = v.rows.map(r => ({ label: String(r.label || '').trim(), cost: n(r.cost), sell: n(r.sell) })).filter(r => r.sell > 0)
+    if (!rows.length) return null
+    const subtotal = rows.reduce((s, r) => s + r.sell, 0)
+    const cost = rows.reduce((s, r) => s + r.cost, 0)
+    const taxPct = n(v.taxRate), tax = subtotal * taxPct / 100, total = subtotal + tax
+    return { rows, subtotal, taxPct, tax, total, cost, gm: total > 0 && cost > 0 ? 1 - cost / total : 0 }
+  }
   const sf = n(v?.sf)
   const nm = (x) => { const m2 = n(x); if (!m2) return 1; return m2 >= 3 ? (m2 < 95 ? 1 / (1 - m2 / 100) : 1) : m2 }
   const row = (label, rate, mX) => { const r = n(rate); if (!r) return null; const base = sf > 0 ? sf * r : r; return { label, base, sell: base * nm(mX) } }
@@ -184,6 +192,7 @@ export default function Home() {
     setCtLocalSell(selectedJob?.ct_local_sell || ''); setCtImportSell(selectedJob?.ct_import_sell || '')
     setInstallLeedo(selectedJob?.price_leedo_install || ''); setInstallRta(selectedJob?.price_rta_install || '')
     setCtMaterialSpec(selectedJob?.ct_material_spec || ''); setCtColorSpec(selectedJob?.ct_color || ''); setCtAmenities(selectedJob?.ct_amenities || '')
+    resetProposalDraftState()
     if (selectedJob?.proposal_draft) applyDraft(selectedJob.proposal_draft)
     setSowGW(!!selectedJob?.is_greenworks)
     setCtLocalInstall(selectedJob?.ct_local_install || ''); setCtImportMat(selectedJob?.ct_import_material || ''); setCtImportInstall(selectedJob?.ct_import_install || '')
@@ -253,13 +262,28 @@ export default function Home() {
   const [libDragIdx,      setLibDragIdx]      = useState(null)
   const [litSelected,     setLitSelected]     = useState([])
   const EMPTY_MASTER_VARIANT = () => ({ cabCost:'', discountPct:4, marginMult:1.25, taxRate:0, trucks:'', perTruck:5000, hwPieces:'', hwEach:4, hwMargin:1.4, installCabs:'', installRate:56.25, rtaQty:'', rtaRate:25, stagingQty:'', stagingRate:10 })
-  const [masterCost,      setMasterCost]      = useState({ leedo: { cabCost:'', discountPct:4, marginMult:1.25, taxRate:0, trucks:'', perTruck:5000, hwPieces:'', hwEach:4, hwMargin:1.4, installCabs:'', installRate:56.25, rtaQty:'', rtaRate:25, stagingQty:'', stagingRate:10 }, rta: { cabCost:'', discountPct:4, marginMult:1.25, taxRate:0, trucks:'', perTruck:5000, hwPieces:'', hwEach:4, hwMargin:1.4, installCabs:'', installRate:56.25, rtaQty:'', rtaRate:25, stagingQty:'', stagingRate:10 } })
+  const MASTER_TABV0 = { cabCost:'', discountPct:4, marginMult:1.25, taxRate:0, trucks:'', perTruck:5000, hwPieces:'', hwEach:4, hwMargin:1.4, installCabs:'', installRate:56.25, rtaQty:'', rtaRate:25, stagingQty:'', stagingRate:10 }
+  const INIT_MASTER = () => ({ leedo: { ...MASTER_TABV0 }, rta: { ...MASTER_TABV0 }, other: { ...MASTER_TABV0, blockTitle:'' }, other2: { ...MASTER_TABV0, blockTitle:'' } })
+  const CT_TABV0 = () => ({ rows: [{ label:'Material', cost:'', sell:'' }, { label:'Fabrication', cost:'', sell:'' }, { label:'Installation', cost:'', sell:'' }], taxRate:0, materialSpec:'', color:'', blockTitle:'' })
+  const INIT_CT = () => ({ local: CT_TABV0(), import: CT_TABV0(), other: CT_TABV0() })
+  // legacy per-SF CT tabs (pre 12/15) are converted to cost/sell rows on load
+  const ctLegacyToRows = (t) => {
+    if (!t || typeof t !== 'object') return CT_TABV0()
+    if (Array.isArray(t.rows)) return { ...CT_TABV0(), ...t, rows: t.rows.map(r => ({ label: r.label || '', cost: r.cost ?? '', sell: r.sell ?? '' })) }
+    const n = (x) => Number(x) > 0 ? Number(x) : 0
+    const nm = (m) => { const v = Number(m); if (!(v > 0)) return 1; return v >= 3 ? (v < 95 ? 1 / (1 - v / 100) : 1) : v }
+    const sf = n(t.sf)
+    const mk = (label, rate, marg) => { const base = sf > 0 ? sf * n(rate) : n(rate); if (!(base > 0)) return null; return { label, cost: Math.round(base), sell: Math.round(base * nm(marg)) } }
+    const rows = [mk('Material', t.matRate, t.matMargin), mk('Fabrication', t.fabRate, t.fabMargin), mk('Template', t.tmplRate, t.tmplMargin), mk('Installation', t.instRate, t.instMargin)].filter(Boolean)
+    return { rows: rows.length ? rows : CT_TABV0().rows, taxRate: t.taxRate ?? 0, materialSpec: t.materialSpec || '', color: t.color || '', blockTitle: t.blockTitle || '' }
+  }
+  const [masterCost,      setMasterCost]      = useState(INIT_MASTER())
   const [masterTab,       setMasterTab]       = useState('leedo')
   const [masterImporting, setMasterImporting] = useState(false)
   const [previewUrl,      setPreviewUrl]      = useState(null)
   const [breakoutInstall, setBreakoutInstall] = useState(false)
   const [includeRta,      setIncludeRta]      = useState(true)
-  const [ctMaster,        setCtMaster]        = useState({ local: { sf:'', matRate:'', matMargin:1.35, fabRate:'', fabMargin:1.2, tmplRate:'', tmplMargin:1.2, instRate:'', instMargin:1.2, taxRate:0 }, import: { sf:'', matRate:'', matMargin:1.35, fabRate:'', fabMargin:1.2, tmplRate:'', tmplMargin:1.2, instRate:'', instMargin:1.2, taxRate:0 }, other: { ...{ sf:'', matRate:'', matMargin:1.35, fabRate:'', fabMargin:1.2, tmplRate:'', tmplMargin:1.2, instRate:'', instMargin:1.2, taxRate:0 }, blockTitle:'', materialSpec:'', color:'' } })
+  const [ctMaster,        setCtMaster]        = useState(INIT_CT())
   const [ctTab,           setCtTab]           = useState('local')
   const [reportOwner,     setReportOwner]     = useState('all')
   const [reportGc,        setReportGc]        = useState('all')
@@ -603,11 +627,20 @@ export default function Home() {
       ctImportInstall: setCtImportInstall, ctMaterialSpec: setCtMaterialSpec, ctColorSpec: setCtColorSpec,
       ctAmenities: setCtAmenities, masterCost: setMasterCost, masterTab: setMasterTab, breakoutInstall: setBreakoutInstall, includeRta: setIncludeRta, ctMaster: setCtMaster, ctTab: setCtTab,
     }
-    const CTV0 = { sf:'', matRate:'', matMargin:1.35, fabRate:'', fabMargin:1.2, tmplRate:'', tmplMargin:1.2, instRate:'', instMargin:1.2, taxRate:0 }
     for (const [k, setter] of Object.entries(S)) if (d[k] !== undefined && d[k] !== null) {
-      if (k === 'ctMaster') setter({ local: { ...CTV0, ...(d.ctMaster.local || {}) }, import: { ...CTV0, ...(d.ctMaster.import || {}) }, other: { ...CTV0, blockTitle:'', materialSpec:'', color:'', ...(d.ctMaster.other || {}) } })
+      if (k === 'ctMaster') setter({ local: ctLegacyToRows(d.ctMaster.local), import: ctLegacyToRows(d.ctMaster.import), other: ctLegacyToRows(d.ctMaster.other) })
+      else if (k === 'masterCost') setter({ leedo: { ...MASTER_TABV0, ...(d.masterCost.leedo || {}) }, rta: { ...MASTER_TABV0, ...(d.masterCost.rta || {}) }, other: { ...MASTER_TABV0, blockTitle:'', ...(d.masterCost.other || {}) }, other2: { ...MASTER_TABV0, blockTitle:'', ...(d.masterCost.other2 || {}) } })
       else setter(d[k])
     }
+  }
+
+  // Fresh jobs start clean — nothing carries over from the last job you had open
+  function resetProposalDraftState() {
+    setProposalSender('Cole'); setProposalNotes(''); setProposalMargin(20); setProposalGross(''); setProposalFreight('')
+    setProposalMfrTax(''); setProposalSalesTax(9.15); setApplyDiscount(true); setDiscountPct(''); setHwPieces(''); setHwRate('4.00')
+    setHideUnitPricing(false); setTotalOnly(false); setBrandAs('mdsg'); setLitSelected([]); setCtSender('Cole'); setCtWastePct(10)
+    setCtMargin(20); setCtNotes(''); setCabPropNum(''); setCtPropNum(''); setCtBidSections(DEFAULT_CT_BID_SECTIONS)
+    setMasterCost(INIT_MASTER()); setMasterTab('leedo'); setBreakoutInstall(false); setIncludeRta(true); setCtMaster(INIT_CT()); setCtTab('local')
   }
   // Autosave SOW + Post-Award edits while typing (debounced) — nothing is lost
   // if someone leaves the job mid-edit (team ask 10/28)
@@ -1055,10 +1088,10 @@ export default function Home() {
     setPaRows(rows); savePa(rows)
   }
 
-  async function logContact(job) {
+  async function logContact(job, note) {
     const today = new Date().toISOString().split('T')[0]
     await supabase.from('jobs').update({ last_contacted_at: today }).eq('id', job.id)
-    await supabase.from('activity_log').insert({ job_id: job.id, user_name: job.owner || 'Cole', action: 'Contact logged — GC follow-up' })
+    await supabase.from('activity_log').insert({ job_id: job.id, user_name: authProfile?.name || job.owner || 'MDSG', action: note && note.trim() ? `📝 ${note.trim()}` : 'Contact logged — GC follow-up' })
     loadJobs()
     if (selectedJob?.id === job.id) setSelectedJob({ ...selectedJob, last_contacted_at: today })
   }
@@ -1167,7 +1200,7 @@ export default function Home() {
       const res = await fetch('/api/generate-countertop-proposal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, additionalLineItems: ctAltItems, ctPricingSummary: { bid: Number(ctPs.bid) || 0, cost: (Number(ctPs.cost) || 0) + (Number(ctPs.freight) || 0) + (Number(ctPs.install) || 0) + (Number(ctPs.other) || 0) }, preview: !!previewMode }),
+        body: JSON.stringify({ jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, additionalLineItems: ctAltItems, preview: !!previewMode }),
       })
       if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed') }
       const blob = await res.blob()
@@ -1512,7 +1545,7 @@ export default function Home() {
               {followUps.length > 0 && (
                 <div style={{ background: '#FDF8EC', border: '0.5px solid #e0c98a', borderRadius: 10, padding: 14, marginBottom: 16 }}>
                   <div onClick={()=>dtog('fu')} style={{ fontSize: 12, fontWeight: 600, color: '#8B6914', marginBottom: 8, cursor:'pointer' }}><DChev k="fu"/>⏰ Bid Follow-Ups Needed ({followUps.length})</div>
-                  {!dashCollapsed.fu && followUps.slice(0, 8).map(j => (
+                  {!dashCollapsed.fu && followUps.map(j => (
                     <div key={j.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '5px 0', borderTop: '0.5px dotted #e8dcc0', fontSize: 12 }}>
                       <span onClick={() => { setSelectedJob(j); setView('job-detail') }} style={{ fontWeight: 600, cursor: 'pointer', color: '#1B5EA6', flex: 1 }}>{j.name}</span>
                       <span style={{ color: '#888' }}>{j.owner || '—'}</span>
@@ -1744,7 +1777,10 @@ export default function Home() {
               <div style={{ ...card, marginBottom: 16, padding: 16 }}>
                 <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 10 }}>Pipeline Stage</div>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button onClick={() => logContact(selectedJob)} style={{ padding: '6px 12px', fontSize: 11, borderRadius: 6, cursor: 'pointer', background: '#2D7A3A', color: '#fff', border: 'none', fontWeight: 500 }}>✓ Log contact{selectedJob.last_contacted_at ? ` (last: ${selectedJob.last_contacted_at})` : ''}</button>
+                  <div style={{ display:'flex', gap:6, alignItems:'center', flex:1, minWidth:280 }}>
+                    <input id="job-update-note" placeholder={`Type an update — saves to this job's activity${selectedJob.last_contacted_at ? ` (last contact: ${selectedJob.last_contacted_at})` : ''}`} onKeyDown={e => { if (e.key === 'Enter') { const el = e.target; if (el.value.trim()) { logContact(selectedJob, el.value); el.value = '' } } }} style={{ flex:1, padding:'6px 10px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12 }}/>
+                    <button onClick={() => { const el = document.getElementById('job-update-note'); logContact(selectedJob, el?.value); if (el) el.value = '' }} style={{ padding: '6px 12px', fontSize: 11, borderRadius: 6, cursor: 'pointer', background: '#2D7A3A', color: '#fff', border: 'none', fontWeight: 500 }}>✓ Save update</button>
+                  </div>
                   {STAGES.map(stage => {
                     const c = STAGE_COLORS[stage]; const isCurrent = selectedJob.stage === stage
                     return <button key={stage} onClick={() => updateStage(stage)} disabled={stageUpdating}
@@ -2048,8 +2084,8 @@ export default function Home() {
                       <div style={{ border:'1px solid #c9c3e8', borderRadius:10, padding:12, marginBottom:12, background:'#fbfaff' }}>
                         <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10, flexWrap:'wrap' }}>
                           <span style={{ fontSize:12, fontWeight:700, color:'#3C3489' }}>MASTER COST WORKSHEET</span>
-                          {['leedo','rta','other'].map(tb => (
-                            <button key={tb} onClick={()=>setMasterTab(tb)} style={{ padding:'4px 16px', fontSize:11, fontWeight:700, borderRadius:6, cursor:'pointer', border:'0.5px solid ' + (masterTab===tb ? '#3C3489' : '#ddd'), background: masterTab===tb ? '#3C3489' : '#fff', color: masterTab===tb ? '#fff' : '#555' }}>{tb==='leedo' ? 'LEEDO' : tb==='rta' ? 'IMPORTED RTA' : 'OTHER'}</button>
+                          {['leedo','rta','other','other2'].map(tb => (
+                            <button key={tb} onClick={()=>setMasterTab(tb)} style={{ padding:'4px 16px', fontSize:11, fontWeight:700, borderRadius:6, cursor:'pointer', border:'0.5px solid ' + (masterTab===tb ? '#3C3489' : '#ddd'), background: masterTab===tb ? '#3C3489' : '#fff', color: masterTab===tb ? '#fff' : '#555' }}>{tb==='leedo' ? 'LEEDO' : tb==='rta' ? 'IMPORTED RTA' : (masterCost[tb]?.blockTitle || (tb==='other' ? 'OTHER 1' : 'OTHER 2')).toUpperCase().slice(0, 18)}</button>
                           ))}
                           {masterTab !== 'leedo' && <button title="Copies every LEEDO field (cabinets, hardware, install) into this tab so you only change what differs" onClick={()=>{ if (!confirm('Copy all LEEDO worksheet numbers into this tab? Anything typed here is replaced.')) return; setMasterCost(mc => ({ ...mc, [masterTab]: { ...(mc.leedo || {}), blockTitle: mc[masterTab]?.blockTitle || '' } })) }} style={{ padding:'4px 10px', fontSize:10, fontWeight:600, borderRadius:6, cursor:'pointer', border:'0.5px dashed #3C3489', background:'#fff', color:'#3C3489' }}>⧉ Copy from LEEDO</button>}
                           <label style={{ marginLeft:'auto', padding:'4px 12px', fontSize:11, background:'#2D7A3A', color:'#fff', borderRadius:6, cursor: masterImporting ? 'wait' : 'pointer', fontWeight:600 }}>
@@ -2070,8 +2106,12 @@ export default function Home() {
                         {(() => {
                           const v = masterCost[masterTab] || {}
                           const set = (k) => (e) => setMasterCost(mc => ({ ...mc, [masterTab]: { ...mc[masterTab], [k]: e.target.value } }))
-                          const C = calcMasterClient(v)
-                          const otherTitle = masterTab === 'other' ? (
+                          // hardware allowance flows from LEEDO to every option left blank
+                          const hwFBc = (tab, t) => tab !== 'leedo' && t && !(Number(t.hwPieces) > 0) && Number(masterCost.leedo?.hwPieces) > 0
+                            ? { ...t, hwPieces: masterCost.leedo.hwPieces, hwEach: masterCost.leedo.hwEach, hwMargin: masterCost.leedo.hwMargin } : t
+                          const C = calcMasterClient(hwFBc(masterTab, v))
+                          const hwInherited = masterTab !== 'leedo' && !(Number(v.hwPieces) > 0) && Number(masterCost.leedo?.hwPieces) > 0
+                          const otherTitle = ['other', 'other2'].includes(masterTab) ? (
                             <div style={{ marginBottom: 8 }}><label style={{ fontSize:10, color:'#888', fontWeight:600, display:'block', marginBottom:2 }}>Block Title (prints as this option's band on the proposal)</label>
                               <input value={v.blockTitle || ''} placeholder="ALTERNATE OPTION" onChange={set('blockTitle')} style={{ width:260, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12 }}/></div>
                           ) : null
@@ -2090,7 +2130,7 @@ export default function Home() {
                               <div><label style={lblM}>$/Truck</label><input type="number" min="0" value={v.perTruck} onChange={set('perTruck')} style={{ ...inM, width:80 }}/></div>
                             </div>
                             {C && <div style={{ fontSize:11, color:'#666', marginBottom:8 }}>Net cost {outM(C.totalCost)} → w/ margin {outM(C.wm)}{C.tax > 0 ? <> + tax {outM(C.tax)}</> : null}{C.freight > 0 ? <> + freight {outM(C.freight)}</> : null} = <b>CABINETS SELL {outM(C.cabSell)}</b> · GM {(C.wm > 0 ? ((1 - C.totalCost / C.wm) * 100).toFixed(1) : 0)}%</div>}
-                            <div style={{ fontSize:10, fontWeight:700, color:'#3C3489', letterSpacing:0.5, marginBottom:4 }}>HARDWARE</div>
+                            <div style={{ fontSize:10, fontWeight:700, color:'#3C3489', letterSpacing:0.5, marginBottom:4 }}>HARDWARE{hwInherited ? <span style={{ fontWeight:400, color:'#2D7A3A', letterSpacing:0 }}>  — using LEEDO's hardware allowance (fill these to override)</span> : null}</div>
                             <div style={{ display:'flex', gap:10, flexWrap:'wrap', alignItems:'flex-end', marginBottom:6 }}>
                               <div><label style={lblM}>Total Pieces</label><input type="number" min="0" value={v.hwPieces} onChange={set('hwPieces')} style={{ ...inM, width:80 }}/></div>
                               <div><label style={lblM}>$/Piece</label><input type="number" step="0.25" min="0" value={v.hwEach} onChange={set('hwEach')} style={{ ...inM, width:70 }}/></div>
@@ -2108,10 +2148,10 @@ export default function Home() {
                               {C && C.inst > 0 && <div style={{ paddingBottom:5 }}>= <b>INSTALL {outM(C.inst)}</b></div>}
                             </div>
                             <div style={{ display:'flex', gap:14, alignItems:'center', background:'#3C3489', borderRadius:8, padding:'8px 12px', marginTop:4 }}>
-                              <span style={{ fontSize:11, fontWeight:700, color:'#fff' }}>{masterTab==='leedo' ? 'LEEDO' : masterTab==='rta' ? 'RTA' : 'OTHER'} GRAND TOTAL</span>
+                              <span style={{ fontSize:11, fontWeight:700, color:'#fff' }}>{masterTab==='leedo' ? 'LEEDO' : masterTab==='rta' ? 'RTA' : (v.blockTitle || (masterTab==='other' ? 'OTHER 1' : 'OTHER 2')).toUpperCase()} GRAND TOTAL</span>
                               <span style={{ fontSize:16, fontWeight:800, color:'#fff' }}>{C ? fmt(Math.round(C.total)) : '—'}</span>
                               {C && <span style={{ fontSize:10, color:'#c9c3e8' }}>cost {fmt(Math.round(C.cost))} · overall GM {(C.gm * 100).toFixed(1)}%</span>}
-                              {(() => { const others = ['leedo','rta','other'].filter(t2 => t2 !== masterTab).map(t2 => { const o = calcMasterClient(masterCost[t2]); return o ? `${t2.toUpperCase()}: ${fmt(Math.round(o.total))}` : null }).filter(Boolean); return <span style={{ marginLeft:'auto', fontSize:10, color:'#c9c3e8' }}>{others.length ? others.join(' · ') + ' — all filled options print' : 'other options empty — single-price proposal'}</span> })()}
+                              {(() => { const others = ['leedo','rta','other','other2'].filter(t2 => t2 !== masterTab).map(t2 => { const o = calcMasterClient(hwFBc(t2, masterCost[t2])); return o ? `${t2.toUpperCase()}: ${fmt(Math.round(o.total))}` : null }).filter(Boolean); return <span style={{ marginLeft:'auto', fontSize:10, color:'#c9c3e8' }}>{others.length ? others.join(' · ') + ' — all filled options print' : 'other options empty — single-price proposal'}</span> })()}
                             </div>
                             <div style={{ fontSize:10, color:'#999', marginTop:4 }}>Worksheet autosaves with the job. Leave Cabinet Cost blank on both tabs to fall back to the old pricing inputs.</div>
                           </>)
@@ -2195,6 +2235,9 @@ export default function Home() {
                         <option>Cole</option><option>Pam</option><option>Blake</option>
                       </select>
                     </div>
+                    <details style={{ border:'1px solid #3C3489', borderRadius:8, padding:'8px 12px', marginBottom:12, background:'#fbfbff' }}>
+                      <summary style={{ cursor:'pointer', fontSize:12, fontWeight:700, color:'#3C3489' }}>✎ EDIT PROPOSAL TEXT — every section that prints on the PDF lives here</summary>
+                      <div style={{ marginTop:10 }}>
                     {[
                       ['includedInBid', 'Included in Bid', 40],
                       ['assembly', 'Assembly, Staging & Installation', 48],
@@ -2210,6 +2253,9 @@ export default function Home() {
                       </div>
                     ))}
                     <button onClick={() => setBidSections(DEFAULT_BID_SECTIONS)} style={{ marginBottom: 14, padding: '4px 10px', fontSize: 11, borderRadius: 6, cursor: 'pointer', background: '#f5f5f3', color: '#555', border: '0.5px solid #ddd' }}>↺ Reset bid sections to defaults</button>
+                      </div>
+                    </details>
+
                     <div style={{ marginBottom: 16 }}>
                       <label style={lbl}>Notes (optional)</label>
                       <textarea value={proposalNotes} onChange={e => setProposalNotes(e.target.value)} placeholder="Any additional notes..." style={{ width: '100%', padding: '8px 10px', border: '0.5px solid #ccc', borderRadius: 6, fontSize: 12, height: 60, resize: 'vertical' }} />
@@ -2562,6 +2608,20 @@ export default function Home() {
                         {sowRows && !sowEditing && <button onClick={()=>setSowGW(v=>!v)} style={{ padding:'4px 12px', fontSize:11, background: sowGW ? '#2D7A3A' : '#f5f5f3', color: sowGW ? '#fff' : '#555', border:'0.5px solid ' + (sowGW ? '#2D7A3A' : '#ddd'), borderRadius:6, cursor:'pointer', fontWeight: sowGW ? 700 : 400 }}>{sowGW ? '🌿 Greenworks branding ON' : 'MDSG branding'}</button>}
                         {sowRows && !sowEditing && <button onClick={async()=>{ const res = await fetch('/api/generate-sow', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ jobId: selectedJob.id, brandAs: sowGW ? 'greenworks' : 'mdsg' }) }); if(res.ok){ const b = await res.blob(); const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href=u; a.download=`${selectedJob.name.replace(/[^a-zA-Z0-9_-]/g,'_')}_Scope_of_Work.pdf`; a.click(); URL.revokeObjectURL(u) } else { const d = await res.json(); alert(d.error || 'SOW PDF failed') } }} style={{ padding:'4px 12px', fontSize:11, background:'#1B5EA6', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>🖨 Print / Share PDF</button>}
                         {sowRows && !sowEditing && <button onClick={()=>{ const fresh = sowTemplate(); const merged = sowRows.map(r => r[0] === 'PROJECT MANAGER' ? ['PROJECT ESTIMATOR', r[1], r[2]] : r).map((r, i) => { const f = fresh[i] && fresh[i][0] === r[0] ? fresh[i] : fresh.find(ff => ff[0] === r[0] && ff[1]); return (f && f[1]) ? [r[0], f[1], r[2]] : r }); fresh.forEach((fr, fi) => { if (!merged.some(r => r[0] === fr[0])) merged.splice(Math.min(fi, merged.length), 0, fr) }); setSowRows(merged); saveSow(merged); alert('Job data pulled — spec fields updated from Proposal Details.') }} title="Overwrite spec fields with current job data" style={{ padding:'4px 12px', fontSize:11, background:'#f5f5f3', border:'0.5px solid #ddd', borderRadius:6, cursor:'pointer' }}>↻ Pull Job Data</button>}
+                        {sowRows && !sowEditing && <button onClick={async()=>{
+                          const val = (label) => { const r = sowRows.find(x => x[0] === label); return r && String(r[1] || '').trim() ? String(r[1]).trim() : null }
+                          const upd = {}
+                          const mapTo = { 'DOOR STYLE':'door_style', 'COLOR':'finish_color', 'BOX CONSTRUCTION':'cabinet_construction', 'INTERIOR COLOR':'interior_color', 'DRAWER BOX & GLIDE':'drawer_box', 'HINGES':'hinge_type' }
+                          for (const [label, col] of Object.entries(mapTo)) { const x = val(label); if (x !== null) upd[col] = x }
+                          const nU = Number(val('NUMBER OF UNITS')); if (nU > 0) upd.units_override = nU
+                          const nA = Number(val('NUMBER OF AMENITIES')); if (nA > 0) upd.amenities_override = nA
+                          const nT = Number(val('NUMBER OF TRUCKLOADS')); if (nT > 0) upd.deliveries_count = nT
+                          if (!Object.keys(upd).length) { alert('Nothing to push — fill the SOW spec fields first.'); return }
+                          const { error } = await supabase.from('jobs').update(upd).eq('id', selectedJob.id)
+                          if (error) { alert('PUSH FAILED: ' + error.message); return }
+                          setSelectedJob(j => ({ ...j, ...upd })); loadJobs()
+                          alert('Pushed to Proposal Details: ' + Object.keys(upd).length + ' field(s). SOW is the source — Details now match.')
+                        }} title="SOW-first workflow: writes the SOW's spec answers into Proposal Details so you never retype them" style={{ padding:'4px 12px', fontSize:11, background:'#eef6ee', border:'0.5px solid #2D7A3A', color:'#2D7A3A', borderRadius:6, cursor:'pointer', fontWeight:600 }}>⇪ Push Specs to Proposal Details</button>}
                         {sowRows && !sowEditing && <button onClick={()=>setSowEditing(true)} style={{ padding:'4px 12px', fontSize:11, background:'#f5f5f3', border:'0.5px solid #ddd', borderRadius:6, cursor:'pointer' }}>✎ Edit</button>}
                         {sowEditing && <button onClick={()=>saveSow(sowRows.filter(r=>String(r[0]).trim() || String(r[1]||'').trim()))} disabled={sowSaving} style={{ padding:'4px 12px', fontSize:11, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>{sowSaving?'Saving...':'✓ Done'}</button>}
                       </div>
@@ -2955,18 +3015,6 @@ export default function Home() {
                         <option value="MDSG">MDSG Team</option>
                         <option value="Greenworks">Greenworks Team</option>
                       </select>
-{/* ══ CT PRICING SUMMARY (manual) ══════════════════ */}
-                      <div style={{ border:'0.5px solid #ddd', borderRadius:10, padding:12, marginBottom:12 }}>
-                        <div style={{ fontSize:12, fontWeight:700, color:'#8B6914', marginBottom:4 }}>COUNTERTOP PRICING SUMMARY</div>
-                        <div style={{ fontSize:10.5, color:'#888', marginBottom:8 }}>Manual entry — saves when you leave a box. If the worksheet below is empty, Bid to GC prints as the countertop proposal total.</div>
-                        <div style={{ display:'flex', gap:10, flexWrap:'wrap', alignItems:'flex-end' }}>
-                          {[['Cost','cost'],['Freight','freight'],['Installation','install'],['Other','other'],['Bid to GC','bid']].map(([label, k]) => (
-                            <div key={k}><label style={{ fontSize:10, color: k==='bid' ? '#3C3489' : '#888', fontWeight:600, display:'block', marginBottom:2 }}>{label}</label>
-                              <input type="number" step="0.01" value={ctPs[k]} onChange={e=>setCtPs(f => ({ ...f, [k]: e.target.value }))} onBlur={()=>saveCtPs(ctPs)} placeholder="—" style={{ width: k==='bid' ? 130 : 110, padding:'5px 8px', border: k==='bid' ? '1px solid #3C3489' : '0.5px solid #ccc', borderRadius:6, fontSize:12, fontWeight: k==='bid' ? 700 : 400, textAlign:'right' }}/></div>
-                          ))}
-                          {(() => { const tc = (Number(ctPs.cost)||0)+(Number(ctPs.freight)||0)+(Number(ctPs.install)||0)+(Number(ctPs.other)||0); const b = Number(ctPs.bid)||0; if (!(tc > 0) && !(b > 0)) return null; const gm = b > 0 && tc > 0 ? (1 - tc/b)*100 : null; return <span style={{ fontSize:11, color:'#555', paddingBottom:7 }}>cost {fmt(tc)}{gm !== null ? ` · GM ${gm.toFixed(1)}%` : ''}</span> })()}
-                        </div>
-                      </div>
 {/* ══ CT MASTER WORKSHEET ══════════════════════════ */}
                       <div style={{ border:'1px solid #e4d7b0', borderRadius:10, padding:12, marginBottom:12, background:'#fffdf6' }}>
                         <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10, flexWrap:'wrap' }}>
@@ -2976,38 +3024,43 @@ export default function Home() {
                           ))}
                         </div>
                         {(() => {
-                          const v = ctMaster[ctTab] || {}
-                          const set = (k) => (e) => setCtMaster(mc => ({ ...mc, [ctTab]: { ...mc[ctTab], [k]: e.target.value } }))
+                          const v = ctMaster[ctTab] || { rows: [] }
+                          const setT = (k) => (e) => setCtMaster(mc => ({ ...mc, [ctTab]: { ...mc[ctTab], [k]: e.target.value } }))
+                          const setRow = (i, k, val) => setCtMaster(mc => { const t = mc[ctTab] || { rows: [] }; return { ...mc, [ctTab]: { ...t, rows: (t.rows || []).map((r, j) => j === i ? { ...r, [k]: val } : r) } } })
                           const C = calcCtClient(v)
-                          const inC = { width:80, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12 }
+                          const inC = { width:110, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12, textAlign:'right' }
                           const lblC = { fontSize:10, color:'#888', fontWeight:600, display:'block', marginBottom:2 }
-                          const rowDef = [['Materials','matRate','matMargin'],['Fabrication','fabRate','fabMargin'],['Template','tmplRate','tmplMargin'],['Installation','instRate','instMargin']]
                           return (<>
-                            <div style={{ display:'flex', gap:10, alignItems:'flex-end', marginBottom:8 }}>
-                              <div><label style={lblC}>Total SF</label><input type="number" min="0" value={v.sf} onChange={set('sf')} style={{ ...inC, width:100 }}/></div>
-                              {!(Number(v.sf) > 0) && <span style={{ fontSize:9.5, color:'#8B6914', paddingBottom:7 }}>no SF → each row field is that row's LUMP $ TOTAL</span>}
-                              <div><label style={lblC}>Sales Tax %</label><input type="number" step="0.01" min="0" value={v.taxRate} onChange={set('taxRate')} style={{ ...inC, width:80 }}/></div>
-                              {ctTab === 'other' && <div><label style={lblC}>Block Title</label><input value={v.blockTitle || ''} placeholder="ALTERNATE OPTION" onChange={set('blockTitle')} style={{ ...inC, width:140 }}/></div>}
-                              <div><label style={lblC}>Material Spec (this option)</label><input value={v.materialSpec || ''} placeholder="e.g. 3CM QUARTZ" onChange={set('materialSpec')} style={{ ...inC, width:150 }}/></div>
-                              <div><label style={lblC}>Color (this option)</label><input value={v.color || ''} placeholder="e.g. Carrara Roma" onChange={set('color')} style={{ ...inC, width:130 }}/></div>
+                            <div style={{ display:'flex', gap:10, alignItems:'flex-end', marginBottom:8, flexWrap:'wrap' }}>
+                              {ctTab === 'other' && <div><label style={lblC}>Block Title</label><input value={v.blockTitle || ''} placeholder="ALTERNATE OPTION" onChange={setT('blockTitle')} style={{ ...inC, width:150, textAlign:'left' }}/></div>}
+                              <div><label style={lblC}>Material Spec (this option)</label><input value={v.materialSpec || ''} placeholder="e.g. 3CM QUARTZ" onChange={setT('materialSpec')} style={{ ...inC, width:160, textAlign:'left' }}/></div>
+                              <div><label style={lblC}>Color (this option)</label><input value={v.color || ''} placeholder="e.g. Carrara Roma" onChange={setT('color')} style={{ ...inC, width:140, textAlign:'left' }}/></div>
+                              <div><label style={lblC}>Sales Tax %</label><input type="number" step="0.01" min="0" value={v.taxRate ?? 0} onChange={setT('taxRate')} style={{ ...inC, width:70 }}/></div>
                             </div>
-                            {rowDef.map(([label, rk, mk]) => {
-                              const r = C?.rows.find(x => x.label === label)
+                            <div style={{ display:'flex', gap:8, fontSize:9.5, fontWeight:700, color:'#8B6914', marginBottom:3 }}>
+                              <span style={{ flex:1 }}>LINE (name it whatever the quote says)</span>
+                              <span style={{ width:110, textAlign:'right' }}>COST $ (lump)</span>
+                              <span style={{ width:110, textAlign:'right' }}>SELL $ (lump)</span>
+                              <span style={{ width:92 }}></span>
+                            </div>
+                            {(v.rows || []).map((r, i) => {
+                              const gm = Number(r.sell) > 0 && Number(r.cost) > 0 ? (1 - Number(r.cost) / Number(r.sell)) * 100 : null
                               return (
-                                <div key={label} style={{ display:'flex', gap:10, alignItems:'flex-end', marginBottom:5 }}>
-                                  <span style={{ width:86, fontSize:11, fontWeight:600, color:'#555', paddingBottom:6 }}>{label}</span>
-                                  <div><label style={lblC}>{Number(v.sf) > 0 ? '$/SF' : 'Lump $ total'}</label><input type="number" step="0.01" min="0" value={v[rk]} placeholder="blank = omit" onChange={set(rk)} style={inC}/></div>
-                                  <div><label style={lblC}>Margin (× or %)</label><input type="number" step="0.01" min="1" value={v[mk]} onChange={set(mk)} style={{ ...inC, width:70 }}/></div>
-                                  {(() => { const m = Number(v[mk]); if (!(m > 0)) return null; const mult = m >= 3 ? (m < 95 ? 1 / (1 - m / 100) : 1) : m; return <span style={{ fontSize:9.5, color:'#999', paddingBottom:8, width:110 }}>{m >= 3 ? `reads as ${m}% GM = ×${mult.toFixed(3)}` : `reads as ×${m}`}</span> })()}
-                                  {r && <span style={{ fontSize:11.5, color:'#2D7A3A', fontWeight:700, paddingBottom:7 }}>= {fmt(Math.round(r.sell))}</span>}
+                                <div key={i} style={{ display:'flex', gap:8, alignItems:'center', marginBottom:4 }}>
+                                  <input value={r.label} placeholder="e.g. Material — 3CM Quartz" onChange={e=>setRow(i, 'label', e.target.value)} style={{ flex:1, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:12, fontWeight:600 }}/>
+                                  <input type="number" step="0.01" min="0" value={r.cost} placeholder="fabricator $" onChange={e=>setRow(i, 'cost', e.target.value)} style={inC}/>
+                                  <input type="number" step="0.01" min="0" value={r.sell} placeholder="our price $" onChange={e=>setRow(i, 'sell', e.target.value)} style={inC}/>
+                                  <span style={{ width:66, fontSize:10, color: gm !== null && gm < 15 ? '#A32D2D' : '#2D7A3A', fontWeight:600 }}>{gm !== null ? 'GM ' + gm.toFixed(1) + '%' : ''}</span>
+                                  <button onClick={()=>setCtMaster(mc => ({ ...mc, [ctTab]: { ...mc[ctTab], rows: mc[ctTab].rows.filter((_, j) => j !== i) } }))} style={{ background:'none', border:'none', cursor:'pointer', color:'#A32D2D', fontSize:13, width:18 }}>✕</button>
                                 </div>
                               )
                             })}
-                            <div style={{ display:'flex', gap:14, alignItems:'center', background:'#8B6914', borderRadius:8, padding:'8px 12px', marginTop:8 }}>
-                              <span style={{ fontSize:11, fontWeight:700, color:'#fff' }}>{ctTab==='local' ? 'LOCAL' : ctTab==='import' ? 'IMPORT' : 'OTHER'} TOTAL</span>
+                            <button onClick={()=>setCtMaster(mc => ({ ...mc, [ctTab]: { ...mc[ctTab], rows: [...(mc[ctTab].rows || []), { label:'', cost:'', sell:'' }] } }))} style={{ padding:'3px 12px', fontSize:10.5, fontWeight:600, background:'#fff', border:'0.5px dashed #8B6914', color:'#8B6914', borderRadius:6, cursor:'pointer', marginBottom:8 }}>+ Add line</button>
+                            <div style={{ display:'flex', gap:14, alignItems:'center', background:'#8B6914', borderRadius:8, padding:'8px 12px', marginTop:4 }}>
+                              <span style={{ fontSize:11, fontWeight:700, color:'#fff' }}>{ctTab==='local' ? 'LOCAL' : ctTab==='import' ? 'IMPORT' : (v.blockTitle || 'OTHER').toUpperCase()} TOTAL</span>
                               <span style={{ fontSize:16, fontWeight:800, color:'#fff' }}>{C ? fmt(Math.round(C.total)) : '—'}</span>
                               {C && C.tax > 0 && <span style={{ fontSize:10, color:'#f0e3bd' }}>incl. tax {fmt(Math.round(C.tax))}</span>}
-                              {C && <span style={{ fontSize:10, color:'#f0e3bd' }}>cost {fmt(Math.round(C.cost))} · GM {(C.gm*100).toFixed(1)}%</span>}
+                              {C && C.cost > 0 && <span style={{ fontSize:10, color:'#f0e3bd' }}>cost {fmt(Math.round(C.cost))} · GM {(C.gm*100).toFixed(1)}%</span>}
                               {(() => { const others = ['local','import','other'].filter(t2 => t2 !== ctTab).map(t2 => { const o = calcCtClient(ctMaster[t2]); return o ? `${t2.toUpperCase()}: ${fmt(Math.round(o.total))}` : null }).filter(Boolean); return <span style={{ marginLeft:'auto', fontSize:10, color:'#f0e3bd' }}>{others.length ? others.join(' · ') + ' — all filled options print' : 'other options empty'}</span> })()}
                             </div>
                           </>)
@@ -3045,6 +3098,9 @@ export default function Home() {
                       <label style={lbl}>Notes (appears on proposal)</label>
                       <textarea value={ctNotes} onChange={e=>setCtNotes(e.target.value)} style={{ width:'100%', padding:'7px 10px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11, height:52, resize:'vertical', fontFamily:'inherit', marginBottom:4 }}/>
                     </div>
+                    <details style={{ border:'1px solid #3C3489', borderRadius:8, padding:'8px 12px', marginBottom:12, background:'#fbfbff' }}>
+                      <summary style={{ cursor:'pointer', fontSize:12, fontWeight:700, color:'#3C3489' }}>✎ EDIT PROPOSAL TEXT — every section that prints on the PDF lives here</summary>
+                      <div style={{ marginTop:10 }}>
                     {[
                       ['includedInBid', 'Included in Bid', 38],
                       ['assembly', 'Assembly, Staging & Installation', 44],
@@ -3060,6 +3116,9 @@ export default function Home() {
                       </div>
                     ))}
                     <button onClick={()=>setCtBidSections(DEFAULT_CT_BID_SECTIONS)} style={{ marginBottom:10, padding:'3px 10px', fontSize:11, borderRadius:6, cursor:'pointer', background:'#f5f5f3', color:'#555', border:'0.5px solid #ddd' }}>↺ Reset to defaults</button>
+                      </div>
+                    </details>
+
                       <div style={{ display:'flex', gap:8 }}>
                       <button onClick={()=>generateCtProposal(true)} disabled={ctGenerating} style={{ flex:1, padding: 10, marginTop: 12, background: '#fff', color: '#8B6914', border: '1.5px solid #8B6914', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
                         {ctGenerating ? '…' : '👁 Preview'}
