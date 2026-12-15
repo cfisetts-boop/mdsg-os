@@ -281,6 +281,7 @@ export default function Home() {
   const [masterTab,       setMasterTab]       = useState('leedo')
   const [masterImporting, setMasterImporting] = useState(false)
   const [previewUrl,      setPreviewUrl]      = useState(null)
+  const [previewKind,     setPreviewKind]     = useState('cab')
   const [breakoutInstall, setBreakoutInstall] = useState(false)
   const [includeRta,      setIncludeRta]      = useState(true)
   const [ctMaster,        setCtMaster]        = useState(INIT_CT())
@@ -1205,7 +1206,7 @@ export default function Home() {
       if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed') }
       const blob = await res.blob()
       const url  = URL.createObjectURL(blob)
-      if (previewMode) { setPreviewUrl(url); setCtGenerating(false); return }
+      if (previewMode) { setPreviewKind('ct'); setPreviewUrl(url); setCtGenerating(false); return }
       const a    = document.createElement('a'); a.href = url
       a.download = `MDSG-CT-Proposal-${selectedJob.name.replace(/[^a-z0-9]/gi,'-')}.pdf`
       a.click(); URL.revokeObjectURL(url)
@@ -1228,7 +1229,7 @@ export default function Home() {
       supabase.from('jobs').update({ proposal_sections: bidSections }).eq('id', selectedJob.id).then(() => {})
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)
-      if (previewMode) { setPreviewUrl(url); setProposalLoading(false); return }
+      if (previewMode) { setPreviewKind('cab'); setPreviewUrl(url); setProposalLoading(false); return }
       const a = document.createElement('a')
       a.href = url
       a.download = `MDSG-Proposal-${selectedJob.name.replace(/[^a-z0-9]/gi, '-')}.pdf`
@@ -1269,11 +1270,15 @@ export default function Home() {
 
   // Effective bid value: Monday TOTAL first, else derived from cost + margin
   // OS-generated proposal figures FIRST, Monday columns as fallback
-  const effVal = (j) => (Number(j.os_bid_value) > 0 ? Number(j.os_bid_value)
+  // Job value, most-trusted source first: hand-typed Pricing Summary bid → the bid stamped
+  // by the last generated proposal → legacy bid_value → legacy cost/margin derivation.
+  const effVal = (j) => (Number(j.ps_bid) > 0 ? Number(j.ps_bid)
+    : Number(j.os_bid_value) > 0 ? Number(j.os_bid_value)
     : Number(j.bid_value) > 0 ? Number(j.bid_value)
     : (Number(j.manufacturer_gross_cost) > 0 && Number(j.gross_margin_pct) > 0 && Number(j.gross_margin_pct) < 95
         ? Number(j.manufacturer_gross_cost) / (1 - Number(j.gross_margin_pct) / 100) : 0))
-  const effCost = (j) => (Number(j.os_cost_value) > 0 ? Number(j.os_cost_value) : Number(j.manufacturer_gross_cost) || 0)
+  const psCostSum = (j) => (Number(j.ps_cost) || 0) + (Number(j.ps_freight) || 0) + (Number(j.ps_install) || 0) + (Number(j.ps_other) || 0)
+  const effCost = (j) => (psCostSum(j) > 0 ? psCostSum(j) : Number(j.os_cost_value) > 0 ? Number(j.os_cost_value) : Number(j.manufacturer_gross_cost) || 0)
   const BID_STAGES      = ['RFQ', 'Open Proposals', 'On Hold', 'Bid', 'Pricing', 'Proposal Sent']
   const CONTRACT_STAGES = ['Awarded', 'Shop Drawings', 'Ordered', 'Delivered', 'Closeout']
   const pipelineValue = jobs.filter(j => BID_STAGES.includes(j.stage)).reduce((s, j) => s + effVal(j), 0)
@@ -2289,9 +2294,34 @@ export default function Home() {
                       <div style={{ position:'fixed', inset:0, background:'rgba(20,20,30,0.75)', zIndex:300, display:'flex', flexDirection:'column', padding:24 }} onClick={()=>{ URL.revokeObjectURL(previewUrl); setPreviewUrl(null) }}>
                         <div style={{ display:'flex', gap:10, marginBottom:10, justifyContent:'center' }} onClick={e=>e.stopPropagation()}>
                           <button onClick={()=>{ URL.revokeObjectURL(previewUrl); setPreviewUrl(null) }} style={{ padding:'8px 20px', fontSize:13, background:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:600 }}>✕ Close Preview</button>
-                          <button onClick={()=>{ URL.revokeObjectURL(previewUrl); setPreviewUrl(null); generateProposal(false) }} style={{ padding:'8px 20px', fontSize:13, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:700 }}>✓ Looks Good — Generate & Download</button>
+                          <button onClick={()=>{ const old2 = previewUrl; URL.revokeObjectURL(old2); if (previewKind === 'ct') generateCtProposal(true); else generateProposal(true) }} style={{ padding:'8px 20px', fontSize:13, background:'#3C3489', color:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:700 }}>↻ Update Preview</button>
+                          <button onClick={()=>{ URL.revokeObjectURL(previewUrl); setPreviewUrl(null); if (previewKind === 'ct') generateCtProposal(false); else generateProposal(false) }} style={{ padding:'8px 20px', fontSize:13, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:700 }}>✓ Looks Good — Generate & Download</button>
                         </div>
-                        <iframe title="Proposal preview" src={previewUrl} style={{ flex:1, border:'none', borderRadius:10, background:'#fff' }} onClick={e=>e.stopPropagation()}/>
+                        <div style={{ display:'flex', gap:12, flex:1, minHeight:0 }} onClick={e=>e.stopPropagation()}>
+                          <iframe title="Proposal preview" src={previewUrl} style={{ flex:1, border:'none', borderRadius:10, background:'#fff' }}/>
+                          <div style={{ width:360, background:'#fff', borderRadius:10, padding:'12px 14px', overflowY:'auto' }}>
+                            <div style={{ fontSize:12, fontWeight:700, color:'#3C3489', marginBottom:4 }}>✎ Edit text, then ↻ Update Preview</div>
+                            <div style={{ fontSize:10, color:'#999', marginBottom:10 }}>Changes save with the job and print exactly as typed.</div>
+                            {(previewKind === 'ct'
+                              ? [['includedInBid','Included in Bid',38],['notIncluded','Not Included',60],['generalNotes','General Notes',60],['bottomNotes','Proposal Notes',40],['thankYou','Thank-you / terms footer',56],['signatureLabel','Signature line label',22]]
+                              : [['includedInBid','Included in Bid',38],['assembly','Assembly, Staging & Installation',44],['notIncluded','Not Included (one per line)',80],['bottomNotes','Proposal Notes',40],['thankYou','Thank-you / terms footer (** = bold line)',64],['signatureLabel','Signature line label',22]]
+                            ).map(([key, label, h]) => (
+                              <div key={key} style={{ marginBottom:8 }}>
+                                <label style={{ fontSize:10, color:'#888', fontWeight:600, display:'block', marginBottom:2 }}>{label}</label>
+                                {previewKind === 'ct'
+                                  ? <textarea value={ctBidSections[key] ?? ''} onChange={e=>setCtBidSections(p=>({ ...p, [key]: e.target.value }))} style={{ width:'100%', padding:'6px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11, height:h, resize:'vertical', fontFamily:'inherit' }}/>
+                                  : <textarea value={bidSections[key] ?? ''} onChange={e=>setBidSections(p=>({ ...p, [key]: e.target.value }))} style={{ width:'100%', padding:'6px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11, height:h, resize:'vertical', fontFamily:'inherit' }}/>}
+                              </div>
+                            ))}
+                            <div style={{ marginBottom:8 }}>
+                              <label style={{ fontSize:10, color:'#888', fontWeight:600, display:'block', marginBottom:2 }}>Notes (prints on proposal)</label>
+                              {previewKind === 'ct'
+                                ? <textarea value={ctNotes} onChange={e=>setCtNotes(e.target.value)} style={{ width:'100%', padding:'6px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11, height:44, resize:'vertical', fontFamily:'inherit' }}/>
+                                : <textarea value={proposalNotes} onChange={e=>setProposalNotes(e.target.value)} style={{ width:'100%', padding:'6px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11, height:44, resize:'vertical', fontFamily:'inherit' }}/>}
+                            </div>
+                            <button onClick={()=>{ if (previewKind === 'ct') generateCtProposal(true); else generateProposal(true) }} style={{ width:'100%', padding:'9px 0', fontSize:12, fontWeight:700, background:'#3C3489', color:'#fff', border:'none', borderRadius:8, cursor:'pointer' }}>↻ Update Preview</button>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </>)}
@@ -2900,22 +2930,53 @@ export default function Home() {
                             <span style={{ fontSize:11, color:'#888' }}>Contract {fmt(contract)}{coApproved > 0 ? ` + COs ${fmt(coApproved)} = ${fmt(revised)}` : ''} · Billed {fmt(billed)} · Paid {fmt(paid)}{billed - paid > 0 ? ` · AR ${fmt(billed - paid)}` : ''}</span>
                           </div>
                           {!isCol('fin') && (<>
-                          <div style={{ fontSize:10, fontWeight:700, color:'#3C3489', letterSpacing:0.5, margin:'6px 0 2px' }}>INVOICES / PAY APPS</div>
-                          {inv.map((r, i) => (
+                          <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:11, color:'#555', marginBottom:6, cursor:'pointer' }}>
+                            <input type="checkbox" checked={!!selectedJob.verbal_award} onChange={e=>saveFin({ verbal_award: e.target.checked })} style={{ width:13, height:13 }}/>
+                            Verbal award — include this job in the cash forecast before the stage flips to Awarded
+                          </label>
+                          <div style={{ fontSize:10, fontWeight:700, color:'#3C3489', letterSpacing:0.5, margin:'6px 0 2px' }}>INVOICES / PAY APPS (AR) <span style={{ fontWeight:400, color:'#999', letterSpacing:0 }}>— COST is what the job cost you for that billing; GM computes per invoice</span></div>
+                          {inv.map((r, i) => {
+                            const gmI = Number(r[2]) > 0 && Number(r[6]) > 0 ? (1 - Number(r[6]) / Number(r[2])) * 100 : null
+                            return (
                             <div key={i} style={{ display:'flex', gap:8, alignItems:'center', padding:'2px 0', fontSize:12 }}>
                               <span style={{ width:90, fontWeight:600 }}>{r[0]}</span>
-                              <span style={{ width:70, color:'#888' }}>{fmtD(r[1])}</span>
-                              <span style={{ width:90, fontWeight:600 }}>{fmt(Number(r[2])||0)}</span>
-                              <button onClick={()=>{ const nv = inv.map((x,j)=> j===i ? [x[0],x[1],x[2], x[3]==='paid'?'unpaid':'paid'] : x); saveFin({ invoices: nv }) }} style={{ padding:'2px 10px', fontSize:10, borderRadius:10, border:'none', cursor:'pointer', fontWeight:600, background: r[3]==='paid' ? '#2D7A3A' : '#f0d9a8', color: r[3]==='paid' ? '#fff' : '#7a5c00' }}>{r[3]==='paid' ? '✓ PAID' : 'UNPAID'}</button>
+                              <span style={{ width:66, color:'#888' }}>{fmtD(r[1])}</span>
+                              <span style={{ width:86, fontSize:11, color: r[3]!=='paid' && r[4] && r[4] < todayISO ? '#A32D2D' : '#999', fontWeight: r[3]!=='paid' && r[4] && r[4] < todayISO ? 700 : 400 }}>{r[4] ? 'due ' + fmtD(r[4]) : ''}</span>
+                              <span style={{ width:86, fontWeight:600 }}>{fmt(Number(r[2])||0)}</span>
+                              <input type="number" placeholder="cost $" defaultValue={r[6] ?? ''} onBlur={e=>{ const val = e.target.value === '' ? '' : Number(e.target.value); if (val !== (r[6] ?? '')) saveFin({ invoices: inv.map((x,j)=> j===i ? [x[0],x[1],x[2],x[3],x[4]||'',x[5]||'',val] : x) }) }} style={{ width:84, padding:'3px 6px', border:'0.5px solid #ddd', borderRadius:5, fontSize:11, textAlign:'right' }}/>
+                              <span style={{ width:66, fontSize:10, fontWeight:600, color: gmI !== null ? (gmI < 15 ? '#A32D2D' : '#2D7A3A') : '#ccc' }}>{gmI !== null ? 'GM ' + gmI.toFixed(1) + '%' : ''}</span>
+                              <button onClick={()=>{ const nv = inv.map((x,j)=> j===i ? [x[0],x[1],x[2], x[3]==='paid'?'unpaid':'paid', x[4]||'', x[3]==='paid' ? '' : new Date().toISOString().split('T')[0], x[6] ?? ''] : x); saveFin({ invoices: nv }) }} style={{ padding:'2px 10px', fontSize:10, borderRadius:10, border:'none', cursor:'pointer', fontWeight:600, background: r[3]==='paid' ? '#2D7A3A' : '#f0d9a8', color: r[3]==='paid' ? '#fff' : '#7a5c00' }}>{r[3]==='paid' ? '✓ PAID' : 'UNPAID'}</button>
                               {r[3]==='paid' && r[5] ? <span style={{ fontSize:10, color:'#2D7A3A' }}>{fmtD(r[5])}</span> : null}
                               <button onClick={()=>{ if(!confirm('Remove invoice?')) return; saveFin({ invoices: inv.filter((_,j)=>j!==i) }) }} style={{ background:'none', border:'none', cursor:'pointer', color:'#A32D2D' }}>✕</button>
                             </div>
-                          ))}
-                          <div style={{ display:'flex', gap:6, margin:'4px 0 10px' }}>
+                          )})}
+                          {(() => { const tA = inv.reduce((s,r)=>s+(Number(r[2])||0),0), tC = inv.reduce((s,r)=>s+(Number(r[6])||0),0); if (!(tA > 0)) return null; return (
+                            <div style={{ fontSize:11, color:'#555', margin:'2px 0 4px' }}>Job invoiced: <b>{fmt(tA)}</b>{tC > 0 ? <> · cost <b>{fmt(tC)}</b> · <span style={{ color:(1-tC/tA)*100 < 15 ? '#A32D2D' : '#2D7A3A', fontWeight:700 }}>GM {((1-tC/tA)*100).toFixed(1)}%</span></> : ' · no costs entered yet'}</div>
+                          )})()}
+                          <div style={{ display:'flex', gap:6, margin:'4px 0 10px', flexWrap:'wrap' }}>
                             <input id="inv-num" placeholder="Inv/App #" style={{ width:90, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
-                            <input id="inv-date" type="date" style={{ padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
-                            <input id="inv-amt" type="number" placeholder="$" style={{ width:100, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
-                            <button onClick={()=>{ const n = document.getElementById('inv-num'), d = document.getElementById('inv-date'), a = document.getElementById('inv-amt'); if(!n.value.trim() || !(Number(a.value)>0)) return; saveFin({ invoices: [...inv, [n.value.trim(), d.value || new Date().toISOString().split('T')[0], Number(a.value), 'unpaid']] }); n.value=''; d.value=''; a.value='' }} style={{ padding:'4px 12px', fontSize:11, background:'#3C3489', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>+ Invoice</button>
+                            <input id="inv-date" type="date" title="Invoice date" style={{ padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
+                            <input id="inv-amt" type="number" placeholder="billed $" style={{ width:90, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
+                            <input id="inv-cost" type="number" placeholder="cost $" style={{ width:84, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
+                            <input id="inv-due" type="date" title="Due date (blank = net 30)" style={{ padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
+                            <button onClick={()=>{ const n = document.getElementById('inv-num'), d = document.getElementById('inv-date'), a = document.getElementById('inv-amt'), c = document.getElementById('inv-cost'), du = document.getElementById('inv-due'); if(!n.value.trim() || !(Number(a.value)>0)) return; const sent = d.value || new Date().toISOString().split('T')[0]; const due = du.value || new Date(new Date(sent).getTime()+30*86400000).toISOString().split('T')[0]; saveFin({ invoices: [...inv, [n.value.trim(), sent, Number(a.value), 'unpaid', due, '', c.value === '' ? '' : Number(c.value)]] }); n.value=''; d.value=''; a.value=''; c.value=''; du.value='' }} style={{ padding:'4px 12px', fontSize:11, background:'#3C3489', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>+ Invoice</button>
+                          </div>
+                          <div style={{ fontSize:10, fontWeight:700, color:'#3C3489', letterSpacing:0.5, margin:'6px 0 2px' }}>PAYABLES (AP) <span style={{ fontWeight:400, color:'#999', letterSpacing:0 }}>— what MDSG owes on this job (manufacturer, fabricator, installer)</span></div>
+                          {(selectedJob.payables || []).map((p2, i) => (
+                            <div key={i} style={{ display:'flex', gap:8, alignItems:'center', padding:'2px 0', fontSize:12 }}>
+                              <span style={{ width:160, fontWeight:600 }}>{p2.vendor}</span>
+                              <span style={{ width:86, fontSize:11, color: !p2.paid && p2.due && p2.due < todayISO ? '#A32D2D' : '#999', fontWeight: !p2.paid && p2.due && p2.due < todayISO ? 700 : 400 }}>{p2.due ? 'due ' + fmtD(p2.due) : ''}</span>
+                              <span style={{ width:86, fontWeight:600 }}>{fmt(Number(p2.amount)||0)}</span>
+                              <button onClick={()=>saveFin({ payables: (selectedJob.payables || []).map((x,j)=> j===i ? { ...x, paid: !x.paid, paidDate: x.paid ? '' : new Date().toISOString().split('T')[0] } : x) })} style={{ padding:'2px 10px', fontSize:10, borderRadius:10, border:'none', cursor:'pointer', fontWeight:600, background: p2.paid ? '#2D7A3A' : '#f0d9a8', color: p2.paid ? '#fff' : '#7a5c00' }}>{p2.paid ? '✓ PAID' : 'OWED'}</button>
+                              {p2.paid && p2.paidDate ? <span style={{ fontSize:10, color:'#2D7A3A' }}>{fmtD(p2.paidDate)}</span> : null}
+                              <button onClick={()=>{ if(!confirm('Remove payable?')) return; saveFin({ payables: (selectedJob.payables || []).filter((_,j)=>j!==i) }) }} style={{ background:'none', border:'none', cursor:'pointer', color:'#A32D2D' }}>✕</button>
+                            </div>
+                          ))}
+                          <div style={{ display:'flex', gap:6, margin:'4px 0 10px', flexWrap:'wrap' }}>
+                            <input id="ap-vendor" placeholder="Vendor (Leedo, fabricator…)" style={{ width:170, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
+                            <input id="ap-amt" type="number" placeholder="$" style={{ width:90, padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
+                            <input id="ap-due" type="date" title="Due date" style={{ padding:'4px 8px', border:'0.5px solid #ccc', borderRadius:6, fontSize:11 }}/>
+                            <button onClick={()=>{ const v2 = document.getElementById('ap-vendor'), a2 = document.getElementById('ap-amt'), d2 = document.getElementById('ap-due'); if(!v2.value.trim() || !(Number(a2.value)>0)) return; saveFin({ payables: [...(selectedJob.payables || []), { vendor: v2.value.trim(), amount: Number(a2.value), due: d2.value || '', paid: false, paidDate: '' }] }); v2.value=''; a2.value=''; d2.value='' }} style={{ padding:'4px 12px', fontSize:11, background:'#8B6914', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>+ Payable</button>
                           </div>
                           <div style={{ fontSize:10, fontWeight:700, color:'#3C3489', letterSpacing:0.5, margin:'6px 0 2px' }}>CHANGE ORDERS</div>
                           {cos.map((r, i) => (
@@ -3286,7 +3347,20 @@ export default function Home() {
                   const paidMo = rows.flatMap(r => r.j.invoices || []).filter(i => i[3] === 'paid' && String(i[5] || '').substring(0, 7) === mNow).reduce((s, i) => s + (Number(i[2]) || 0), 0)
                   const buckets = [['Current', 0, 0], ['1–30 Past Due', 1, 30], ['31–60 Past Due', 31, 60], ['61+ Past Due', 61, 999999]].map(([l, lo, hi]) => [l, openInv.filter(x => x.od >= lo && x.od <= hi).reduce((s, x) => s + x.amt, 0)])
                   return (<>
-                    <div style={{ display:'grid', gridTemplateColumns:'repeat(5,1fr)', gap:10, marginBottom:14 }}>
+                    <div style={{ display:'grid', gridTemplateColumns:'repeat(7,1fr)', gap:10, marginBottom:14 }}>
+                      {(() => {
+                        const apAll = rows.flatMap(r2 => (r2.j.payables || []).filter(p2 => !p2.paid).map(p2 => ({ amt: Number(p2.amount) || 0 })))
+                        const apOut = apAll.reduce((s2, x2) => s2 + x2.amt, 0)
+                        const allInv = rows.flatMap(r2 => r2.j.invoices || [])
+                        const bS = allInv.reduce((s2, i2) => s2 + (Number(i2[2]) || 0), 0)
+                        const cS = allInv.reduce((s2, i2) => s2 + (Number(i2[6]) || 0), 0)
+                        return [['AP Owed', apOut, apOut > 0 ? '#A32D2D' : '#ccc'], ['True GM (billed)', bS > 0 && cS > 0 ? ((1 - cS / bS) * 100).toFixed(1) + '%' : '—', '#2D7A3A']].map(([l, v, c2]) => (
+                          <div key={l} style={{ ...card, marginBottom:0, textAlign:'center', padding:10 }}>
+                            <div style={{ fontSize:9, color:'#888', fontWeight:600, textTransform:'uppercase', letterSpacing:0.3 }}>{l}</div>
+                            <div style={{ fontSize:15, fontWeight:700, color:c2, marginTop:3 }}>{typeof v === 'number' ? fmt(v) : v}</div>
+                          </div>
+                        ))
+                      })()}
                       {[...buckets.map(([l, v], bi) => [l, v, bi === 0 ? '#2D7A3A' : bi === 1 ? '#8B6914' : '#A32D2D']), ['Collected This Month', paidMo, '#2D7A3A']].map(([l, v, c2]) => (
                         <div key={l} style={{ ...card, marginBottom:0, textAlign:'center', padding:10 }}>
                           <div style={{ fontSize:9, color:'#888', fontWeight:600, textTransform:'uppercase', letterSpacing:0.3 }}>{l}</div>
@@ -3312,6 +3386,77 @@ export default function Home() {
                         </div>
                       </div>
                     )}
+                    {(() => {
+                      const ap = rows.flatMap(r2 => (r2.j.payables || []).filter(p2 => !p2.paid).map(p2 => ({ j: r2.j, vendor: p2.vendor, amt: Number(p2.amount) || 0, due: p2.due || null }))).sort((a2, b2) => String(a2.due || '9999').localeCompare(String(b2.due || '9999')))
+                      const start = new Date(todayISO)
+                      const wk = (d2) => { if (!d2) return 8; const diff = Math.floor((new Date(d2) - start) / 86400000); return diff < 0 ? 0 : Math.min(8, Math.floor(diff / 7)) }
+                      const inflow = Array(9).fill(0), outflow = Array(9).fill(0)
+                      openInv.forEach(x2 => { inflow[wk(x2.due)] += x2.amt })
+                      ap.forEach(x2 => { outflow[wk(x2.due)] += x2.amt })
+                      const backlog = jobs.filter(j2 => !j2.pending_review && (CONTRACT_STAGES.includes(j2.stage) || j2.verbal_award)).map(j2 => ({ j: j2, remain: Math.max(0, effVal(j2) - (j2.invoices || []).reduce((s2, i2) => s2 + (Number(i2[2]) || 0), 0)) })).filter(x2 => x2.remain > 0).sort((a2, b2) => b2.remain - a2.remain)
+                      const backlogSum = backlog.reduce((s2, x2) => s2 + x2.remain, 0)
+                      const wkLabel = (i2) => { if (i2 === 8) return 'Later / no date'; const d2 = new Date(start.getTime() + i2 * 7 * 86400000); return `Wk of ${d2.getMonth() + 1}/${d2.getDate()}` }
+                      let run = 0
+                      const rows9 = Array.from({ length: 9 }, (_, i2) => { const net = inflow[i2] - outflow[i2]; run += net; return { label: wkLabel(i2), inn: inflow[i2], out: outflow[i2], net, run } })
+                      const dlCsv = () => {
+                        const L = ['Period,AR Due In,AP Due Out,Net,Running']
+                        rows9.forEach(r2 => L.push(`"${r2.label}",${r2.inn.toFixed(2)},${r2.out.toFixed(2)},${r2.net.toFixed(2)},${r2.run.toFixed(2)}`))
+                        L.push(''); L.push('Unbilled backlog (won + verbal awards),Remaining to bill')
+                        backlog.forEach(x2 => L.push(`"${x2.j.name}${x2.j.verbal_award && !CONTRACT_STAGES.includes(x2.j.stage) ? ' (verbal)' : ''}",${x2.remain.toFixed(2)}`))
+                        L.push(`TOTAL BACKLOG,${backlogSum.toFixed(2)}`)
+                        const b2 = new Blob([L.join('\n')], { type: 'text/csv' }); const u2 = URL.createObjectURL(b2)
+                        const a2 = document.createElement('a'); a2.href = u2; a2.download = `MDSG-cash-forecast-${todayISO}.csv`; a2.click(); URL.revokeObjectURL(u2)
+                      }
+                      return (<>
+                        <div style={card}>
+                          <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:8 }}>
+                            <div style={{ fontWeight:500 }}>Cash Forecast — next 8 weeks</div>
+                            <span style={{ fontSize:10, color:'#999' }}>AR in from invoice due dates · AP out from payable due dates · overdue lands in week 1</span>
+                            <button onClick={dlCsv} style={{ marginLeft:'auto', padding:'4px 12px', fontSize:11, fontWeight:600, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>⬇ Download for Excel</button>
+                          </div>
+                          <div style={{ display:'grid', gridTemplateColumns:'1.2fr repeat(4,1fr)', gap:6, fontSize:12 }}>
+                            {['PERIOD', 'AR DUE IN', 'AP DUE OUT', 'NET', 'RUNNING'].map(h2 => <div key={h2} style={{ fontWeight:600, color:'#888', fontSize:10 }}>{h2}</div>)}
+                            {rows9.map((r2, i2) => (
+                              <React.Fragment key={i2}>
+                                <div style={{ fontWeight:600 }}>{r2.label}</div>
+                                <div style={{ color:'#2D7A3A' }}>{r2.inn ? fmt(r2.inn) : '—'}</div>
+                                <div style={{ color:'#A32D2D' }}>{r2.out ? fmt(r2.out) : '—'}</div>
+                                <div style={{ fontWeight:600, color: r2.net < 0 ? '#A32D2D' : '#2D7A3A' }}>{r2.net ? fmt(r2.net) : '—'}</div>
+                                <div style={{ fontWeight:700, color: r2.run < 0 ? '#A32D2D' : '#1a1a1a' }}>{fmt(r2.run)}</div>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                          {backlog.length > 0 && (
+                            <div style={{ marginTop:10, paddingTop:8, borderTop:'0.5px solid #eee' }}>
+                              <div style={{ fontSize:11, fontWeight:600, color:'#3C3489', marginBottom:4 }}>Unbilled backlog — won + verbal awards, not yet invoiced: {fmt(backlogSum)}</div>
+                              {backlog.slice(0, 12).map((x2, i2) => (
+                                <div key={i2} style={{ display:'flex', gap:10, fontSize:11.5, padding:'2px 0' }}>
+                                  <span onClick={()=>{ setSelectedJob(x2.j); setView('job-detail') }} style={{ color:'#1B5EA6', cursor:'pointer', fontWeight:600 }}>{x2.j.name}</span>
+                                  {x2.j.verbal_award && !CONTRACT_STAGES.includes(x2.j.stage) && <span style={{ fontSize:9, fontWeight:700, color:'#7a5c00', background:'#f0d9a8', borderRadius:8, padding:'1px 7px' }}>VERBAL</span>}
+                                  <span style={{ marginLeft:'auto', fontWeight:600 }}>{fmt(x2.remain)}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        {ap.length > 0 && (
+                          <div style={card}>
+                            <div style={{ fontWeight:500, marginBottom:8 }}>Accounts Payable — who we owe</div>
+                            <div style={{ display:'grid', gridTemplateColumns:'2fr 1.5fr 1fr 1fr', gap:6, fontSize:12 }}>
+                              {['JOB', 'VENDOR', 'DUE', 'AMOUNT'].map(h2 => <div key={h2} style={{ fontWeight:600, color:'#888', fontSize:10 }}>{h2}</div>)}
+                              {ap.map((x2, i2) => (
+                                <React.Fragment key={i2}>
+                                  <div onClick={()=>{ setSelectedJob(x2.j); setView('job-detail') }} style={{ fontWeight:600, cursor:'pointer', color:'#1B5EA6' }}>{x2.j.name}</div>
+                                  <div>{x2.vendor}</div>
+                                  <div style={{ color: x2.due && x2.due < todayISO ? '#A32D2D' : '#555', fontWeight: x2.due && x2.due < todayISO ? 700 : 400 }}>{x2.due ? fmtD(x2.due) : '—'}</div>
+                                  <div style={{ fontWeight:600 }}>{fmt(x2.amt)}</div>
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>)
+                    })()}
                   </>)
                 })()}
                 <div style={card}>
