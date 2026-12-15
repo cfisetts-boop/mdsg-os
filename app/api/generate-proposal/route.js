@@ -18,7 +18,7 @@ export async function POST(request) {
       process.env.SUPABASE_SERVICE_ROLE_KEY
     )
 
-    const { jobId, sender = 'Cole', notes, markupMultiplier, marginPct, grossCostOverride, salesTaxPct, bidSections = {}, freightPassThrough = null, mfrTaxPassThrough = null, applyDealerDiscount = true, hwPieces = 0, hwRate = 4.00, hideUnitPricing = false, totalOnly = false, brandAs = 'mdsg', dealerDiscountPct = null, literaturePaths = [], priceLeedo = null, priceRta = null, costLeedo = null, sellLeedo = null, costRta = null, sellRta = null, installLeedo = null, installRta = null, master = null, preview = false, breakoutInstall = false, includeRta = true, pricingSummary = null, propNum = '', additionalLineItems = [] } = await request.json()
+    const { jobId, sender = 'Cole', notes, markupMultiplier, marginPct, grossCostOverride, salesTaxPct, bidSections = {}, freightPassThrough = null, mfrTaxPassThrough = null, applyDealerDiscount = true, hwPieces = 0, hwRate = 4.00, hideUnitPricing = false, totalOnly = false, brandAs = 'mdsg', dealerDiscountPct = null, literaturePaths = [], priceLeedo = null, priceRta = null, costLeedo = null, sellLeedo = null, costRta = null, sellRta = null, installLeedo = null, installRta = null, master = null, preview = false, breakoutInstall = false, includeRta = true, pricingSummary = null, propNum = '', additionalLineItems = [], textOverrides = null, linesOnly = false } = await request.json()
 
     const DEFAULT_SECTIONS = {
       includedInBid: 'Sales Tax  |  Delivery to Job Site',
@@ -262,10 +262,17 @@ export async function POST(request) {
       line2: (x1, y1, x2, y2, t = 0.5) => page.drawLine({ start:{x:x1,y:y1}, end:{x:x2,y:y2}, thickness:t, color:black }),
     })
     let { txt, box, line2 } = mk()
-    const ctr = (t, x, w, y, o = {}) => { const f = o.boldIt?boldIt:(o.bold?bold:regular)
-      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); txt(t, x + (w - tw)/2, y, o) }
-    const rgt = (t, rx, y, o = {}) => { const f = o.boldIt?boldIt:(o.bold?bold:regular)
-      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); txt(t, rx - tw - 4, y, o) }
+    // every printed line is collected (for the edit-in-preview panel) and overridable per job
+    const __LINES = new Set()
+    const __map = textOverrides && typeof textOverrides === 'object' ? textOverrides : {}
+    const __tx = (t) => { const k = String(t ?? ''); if (!k.trim()) return t; __LINES.add(k)
+      return Object.prototype.hasOwnProperty.call(__map, k) ? __map[k] : t }
+    const __txt0 = txt
+    txt = (t, x, y, o = {}) => __txt0(__tx(t), x, y, o)
+    const ctr = (t, x, w, y, o = {}) => { t = __tx(t); const f = o.boldIt?boldIt:(o.bold?bold:regular)
+      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, x + (w - tw)/2, y, o) }
+    const rgt = (t, rx, y, o = {}) => { t = __tx(t); const f = o.boldIt?boldIt:(o.bold?bold:regular)
+      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, rx - tw - 4, y, o) }
     const fitCell = (t, maxW, size = 6.5, useBold = false) => {
       if (t == null) return ''
       let s = String(t)
@@ -581,6 +588,7 @@ export async function POST(request) {
       } catch { /* skip unreadable literature file */ }
     }
 
+    if (linesOnly) return Response.json({ lines: Array.from(__LINES) })
     const pdfBytes = await pdfDoc.save()
 
     if (!preview) await supabase.from('proposals').insert({

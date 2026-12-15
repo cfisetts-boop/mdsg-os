@@ -26,7 +26,7 @@ export async function POST(request) {
     const {
       jobId, totals = {}, propConfig = {}, sender = 'Cole', bidSections = {},
       marginPct = 20, grossCostOverride = 0, notes = '', brandAs = 'mdsg', totalOnly = false, wastePct = 10,
-      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '', ctPricingSummary = null, additionalLineItems = [],
+      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '', ctPricingSummary = null, additionalLineItems = [], textOverrides = null, linesOnly = false,
     } = await request.json()
 
     let job = null
@@ -135,13 +135,18 @@ export async function POST(request) {
       if (fill) page.drawRectangle({ x, y, width:w, height:h, color:fill })
       page.drawRectangle({ x, y, width:w, height:h, borderColor:black, borderWidth:t })
     }
-    const txt = (t, x, y, o = {}) => { if (t == null || t === '') return
+    const __LINES = new Set()
+    const __map = textOverrides && typeof textOverrides === 'object' ? textOverrides : {}
+    const __tx = (t) => { const k = String(t ?? ''); if (!k.trim()) return t; __LINES.add(k)
+      return Object.prototype.hasOwnProperty.call(__map, k) ? __map[k] : t }
+    const __txt0 = (t, x, y, o = {}) => { if (t == null || t === '') return
       const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
       page.drawText(String(t), { x, y, size:o.size||7.5, font:f, color:o.color||black, maxWidth:o.maxWidth }) }
-    const ctr = (t, x, w, y, o = {}) => { const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
-      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); txt(t, x + (w - tw)/2, y, o) }
-    const rgt = (t, rx, y, o = {}) => { const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
-      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); txt(t, rx - tw - 4, y, o) }
+    const txt = (t, x, y, o = {}) => __txt0(__tx(t), x, y, o)
+    const ctr = (t, x, w, y, o = {}) => { t = __tx(t); const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
+      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, x + (w - tw)/2, y, o) }
+    const rgt = (t, rx, y, o = {}) => { t = __tx(t); const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
+      const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, rx - tw - 4, y, o) }
     const fitCell = (t, maxW, size = 6.5, useBold = false) => {
       if (t == null) return ''
       let s = String(t)
@@ -397,6 +402,7 @@ export async function POST(request) {
     // outer frame
     page.drawRectangle({ x: ML - 2, y: y - 2, width: W + 4, height: 770 - y, borderColor: black, borderWidth: 1.5 })
 
+    if (linesOnly) return Response.json({ lines: Array.from(__LINES) })
     const bytes = await pdfDoc.save()
     if (jobId) {
       if (!preview) await supabase.from('jobs').update({
