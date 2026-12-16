@@ -220,7 +220,7 @@ export async function POST(request) {
     const validUntil = new Date(today)
     validUntil.setDate(validUntil.getDate() + 90)
     const fmtDate  = (d) => d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
-    const fmtMoney = (n) => ((n || 0) < 0 ? '-$' : '$') + Math.abs(Math.round(n || 0)).toLocaleString()
+    const fmtMoney = (n) => ((n || 0) < 0 ? '-$' : '$') + Math.abs(Math.round(n || 0)).toLocaleString() + '.00'
     const proposalNum = (propNum && String(propNum).trim()) || `${brandAs === 'greenworks' ? 'GW' : 'MDSG'}-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}-${(job.name || 'JOB').substring(0, 3).toUpperCase()}`
 
     const boxConst = job.box_construction || ''

@@ -192,11 +192,11 @@ export default function Home() {
     setCtLocalSell(selectedJob?.ct_local_sell || ''); setCtImportSell(selectedJob?.ct_import_sell || '')
     setInstallLeedo(selectedJob?.price_leedo_install || ''); setInstallRta(selectedJob?.price_rta_install || '')
     setCtMaterialSpec(selectedJob?.ct_material_spec || ''); setCtColorSpec(selectedJob?.ct_color || ''); setCtAmenities(selectedJob?.ct_amenities || '')
-    resetProposalDraftState()
+    resetProposalDraftState(selectedJob)
     if (selectedJob?.proposal_draft) applyDraft(selectedJob.proposal_draft)
     setSowGW(!!selectedJob?.is_greenworks)
     setCtLocalInstall(selectedJob?.ct_local_install || ''); setCtImportMat(selectedJob?.ct_import_material || ''); setCtImportInstall(selectedJob?.ct_import_install || '')
-    if (selectedJob?.ct_local_material) setCtGross(String(selectedJob.ct_local_material))
+    setCtGross(selectedJob?.ct_local_material ? String(selectedJob.ct_local_material) : '')
     if (selectedJob?.id) {
       supabase.from('email_events').select('*').eq('job_id', selectedJob.id).order('created_at', { ascending: false }).limit(60).then(({ data }) => {
         const evs = data || []
@@ -263,9 +263,9 @@ export default function Home() {
   const [litSelected,     setLitSelected]     = useState([])
   const EMPTY_MASTER_VARIANT = () => ({ cabCost:'', discountPct:4, marginMult:1.25, taxRate:0, trucks:'', perTruck:5000, hwPieces:'', hwEach:4, hwMargin:1.4, installCabs:'', installRate:56.25, rtaQty:'', rtaRate:25, stagingQty:'', stagingRate:10 })
   const MASTER_TABV0 = { cabCost:'', discountPct:4, marginMult:1.25, taxRate:0, trucks:'', perTruck:5000, hwPieces:'', hwEach:4, hwMargin:1.4, installCabs:'', installRate:56.25, rtaQty:'', rtaRate:25, stagingQty:'', stagingRate:10 }
-  const INIT_MASTER = () => ({ leedo: { ...MASTER_TABV0 }, rta: { ...MASTER_TABV0 }, other: { ...MASTER_TABV0, blockTitle:'' }, other2: { ...MASTER_TABV0, blockTitle:'' } })
-  const CT_TABV0 = () => ({ rows: [{ label:'Material', cost:'', sell:'' }, { label:'Fabrication', cost:'', sell:'' }, { label:'Installation', cost:'', sell:'' }], taxRate:0, materialSpec:'', color:'', blockTitle:'' })
-  const INIT_CT = () => ({ local: CT_TABV0(), import: CT_TABV0(), other: CT_TABV0() })
+  const INIT_MASTER = (tax = 0) => ({ leedo: { ...MASTER_TABV0, taxRate: tax }, rta: { ...MASTER_TABV0, taxRate: tax }, other: { ...MASTER_TABV0, taxRate: tax, blockTitle:'' }, other2: { ...MASTER_TABV0, taxRate: tax, blockTitle:'' } })
+  const CT_TABV0 = (tax = 0) => ({ rows: [{ label:'Material', cost:'', sell:'' }, { label:'Fabrication', cost:'', sell:'' }, { label:'Installation', cost:'', sell:'' }], taxRate: tax, materialSpec:'', color:'', blockTitle:'' })
+  const INIT_CT = (tax = 0) => ({ local: CT_TABV0(tax), import: CT_TABV0(tax), other: CT_TABV0(tax) })
   // legacy per-SF CT tabs (pre 12/15) are converted to cost/sell rows on load
   const ctLegacyToRows = (t) => {
     if (!t || typeof t !== 'object') return CT_TABV0()
@@ -284,6 +284,7 @@ export default function Home() {
   const [previewKind,     setPreviewKind]     = useState('cab')
   const [previewLines,    setPreviewLines]    = useState([])
   const [previewFilter,   setPreviewFilter]   = useState('')
+  const [fcHorizon,       setFcHorizon]       = useState('8w')
   const [cabTextOverrides, setCabTextOverrides] = useState({})
   const [ctTextOverrides,  setCtTextOverrides]  = useState({})
   const [breakoutInstall, setBreakoutInstall] = useState(false)
@@ -402,6 +403,7 @@ export default function Home() {
       ['— PROJECT —', ''],
       ['NUMBER OF UNITS', nU],
       ['NUMBER OF AMENITIES', nA],
+      ['SALES TAX %', j.tax_rate ?? ''],
       ['— UNIT MATRIX —', ''],
       ['UNITS', ''],
       ['AMENITIES', ''],
@@ -584,6 +586,7 @@ export default function Home() {
         units_override:     selectedJob.units_override ?? '',
         amenities_override: selectedJob.amenities_override ?? '',
         est_delivery:       selectedJob.est_delivery || '',
+        tax_rate:           selectedJob.tax_rate ?? '',
         deliveries_count:   selectedJob.deliveries_count || '',
         total_cabinets_override: selectedJob.total_cabinets_override ?? '',
       })
@@ -640,12 +643,14 @@ export default function Home() {
   }
 
   // Fresh jobs start clean — nothing carries over from the last job you had open
-  function resetProposalDraftState() {
+  function resetProposalDraftState(j) {
+    const jobTax = Number(j?.tax_rate) > 0 ? Number(j.tax_rate) : 0
     setProposalSender('Cole'); setProposalNotes(''); setProposalMargin(20); setProposalGross(''); setProposalFreight('')
-    setProposalMfrTax(''); setProposalSalesTax(9.15); setApplyDiscount(true); setDiscountPct(''); setHwPieces(''); setHwRate('4.00')
+    setProposalMfrTax(''); setApplyDiscount(true); setDiscountPct(''); setHwPieces(''); setHwRate('4.00')
     setHideUnitPricing(false); setTotalOnly(false); setBrandAs('mdsg'); setLitSelected([]); setCtSender('Cole'); setCtWastePct(10)
     setCtMargin(20); setCtNotes(''); setCabPropNum(''); setCtPropNum(''); setCtBidSections(DEFAULT_CT_BID_SECTIONS)
-    setMasterCost(INIT_MASTER()); setMasterTab('leedo'); setBreakoutInstall(false); setIncludeRta(true); setCtMaster(INIT_CT()); setCtTab('local')
+    setMasterCost(INIT_MASTER(jobTax)); setMasterTab('leedo'); setBreakoutInstall(false); setIncludeRta(true); setCtMaster(INIT_CT(jobTax)); setCtTab('local')
+    setProposalSalesTax(jobTax > 0 ? jobTax : 9.15)
     setCabTextOverrides({}); setCtTextOverrides({}); setPreviewLines([])
   }
   // Autosave SOW + Post-Award edits while typing (debounced) — nothing is lost
@@ -707,6 +712,7 @@ export default function Home() {
       units_override:     editFields.units_override !== '' && editFields.units_override != null ? Number(editFields.units_override) : null,
       amenities_override: editFields.amenities_override !== '' && editFields.amenities_override != null ? Number(editFields.amenities_override) : null,
       est_delivery:       editFields.est_delivery || null,
+      tax_rate:           editFields.tax_rate === '' || editFields.tax_rate === null || editFields.tax_rate === undefined ? null : Number(editFields.tax_rate),
       deliveries_count:   editFields.deliveries_count || null,
       total_cabinets_override: editFields.total_cabinets_override !== '' && editFields.total_cabinets_override != null ? Number(editFields.total_cabinets_override) : null,
       bid_due_date: editFields.bid_due_date || null,
@@ -1911,6 +1917,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                           <div><label style={lbl}>No. of Units (proposal)</label><input type="number" value={editFields.units_override ?? ''} placeholder="auto" onChange={e => setEditFields(pv => ({ ...pv, units_override: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>No. of Amenities (proposal)</label><input type="number" value={editFields.amenities_override ?? ''} placeholder="auto" onChange={e => setEditFields(pv => ({ ...pv, amenities_override: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>Est. Delivery</label><input type="date" value={editFields.est_delivery ?? ''} onChange={e => setEditFields(pv => ({ ...pv, est_delivery: e.target.value }))} style={inp} /></div>
+                          <div><label style={lbl}>Sales Tax % (job-wide)</label><input type="number" step="0.01" value={editFields.tax_rate ?? ''} onChange={e => setEditFields(pv => ({ ...pv, tax_rate: e.target.value }))} placeholder="e.g. 9.15" style={inp} /></div>
                           <div><label style={lbl}>No. of Deliveries</label><input value={editFields.deliveries_count ?? ''} placeholder="e.g. 4 loads" onChange={e => setEditFields(pv => ({ ...pv, deliveries_count: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>Total Cabinets (proposal)</label><input type="number" value={editFields.total_cabinets_override ?? ''} placeholder="auto from cab list" onChange={e => setEditFields(pv => ({ ...pv, total_cabinets_override: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>Door Hinge Type</label>
@@ -2666,6 +2673,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                           const nU = Number(val('NUMBER OF UNITS')); if (nU > 0) upd.units_override = nU
                           const nA = Number(val('NUMBER OF AMENITIES')); if (nA > 0) upd.amenities_override = nA
                           const nT = Number(val('NUMBER OF TRUCKLOADS')); if (nT > 0) upd.deliveries_count = nT
+                          const nX = Number(val('SALES TAX %')); if (nX > 0) upd.tax_rate = nX
                           if (!Object.keys(upd).length) { alert('Nothing to push — fill the SOW spec fields first.'); return }
                           const { error } = await supabase.from('jobs').update(upd).eq('id', selectedJob.id)
                           if (error) { alert('PUSH FAILED: ' + error.message); return }
@@ -3370,10 +3378,10 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                 </div>
                 {T('coP') > 0 && <div style={{ fontSize:12, color:'#8B6914', marginBottom:10 }}>⏳ {fmt(T('coP'))} in pending change orders (not counted until approved)</div>}
                 {(() => {
-                  const openInv = rows.flatMap(r => (r.j.invoices || []).filter(i => i[3] !== 'paid').map(i => {
+                  const openInv = rows.flatMap(r => (r.j.invoices || []).map((i, idx) => ({ i, idx })).filter(x => x.i[3] !== 'paid').map(({ i, idx }) => {
                     const due = i[4] || (i[1] ? new Date(new Date(i[1]).getTime() + 30*86400000).toISOString().split('T')[0] : null)
                     const od = due && due < todayISO ? daysPast(due) : 0
-                    return { j: r.j, num: i[0], date: i[1], amt: Number(i[2]) || 0, due, od }
+                    return { j: r.j, idx, num: i[0], date: i[1], amt: Number(i[2]) || 0, cost: i[6] ?? '', due, od }
                   })).sort((a, b) => b.od - a.od || String(a.due || '').localeCompare(String(b.due || '')))
                   const mNow = todayISO.substring(0, 7)
                   const paidMo = rows.flatMap(r => r.j.invoices || []).filter(i => i[3] === 'paid' && String(i[5] || '').substring(0, 7) === mNow).reduce((s, i) => s + (Number(i[2]) || 0), 0)
@@ -3403,33 +3411,45 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                     {openInv.length > 0 && (
                       <div style={card}>
                         <div style={{ fontWeight:500, marginBottom:8 }}>Open Invoices — Chase List <span style={{ fontSize:10, color:'#999', fontWeight:400 }}>(no due date entered = net 30 from invoice date)</span></div>
-                        <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr 1fr 1fr 1fr 1fr', gap:6, fontSize:12 }}>
-                          {['JOB', 'INV / APP #', 'SENT', 'DUE', 'AMOUNT', 'STATUS'].map(h => <div key={h} style={{ fontWeight:600, color:'#888', fontSize:10 }}>{h}</div>)}
-                          {openInv.map((x, i) => (
+                        <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr 0.9fr 0.9fr 1fr 1fr 0.8fr 1fr', gap:6, fontSize:12 }}>
+                          {['JOB', 'INV / APP #', 'SENT', 'DUE', 'AMOUNT', 'COST $', 'GM', 'STATUS'].map(h => <div key={h} style={{ fontWeight:600, color:'#888', fontSize:10 }}>{h}</div>)}
+                          {openInv.map((x, i) => {
+                            const gmX = x.amt > 0 && Number(x.cost) > 0 ? (1 - Number(x.cost) / x.amt) * 100 : null
+                            return (
                             <React.Fragment key={i}>
                               <div onClick={()=>{ setSelectedJob(x.j); setView('job-detail') }} style={{ fontWeight:600, cursor:'pointer', color:'#1B5EA6' }}>{x.j.name}</div>
                               <div>{x.num}</div>
                               <div style={{ color:'#888' }}>{fmtD(x.date)}</div>
                               <div style={{ color: x.od > 0 ? '#A32D2D' : '#555', fontWeight: x.od > 0 ? 700 : 400 }}>{fmtD(x.due)}</div>
                               <div style={{ fontWeight:600 }}>{fmt(x.amt)}</div>
+                              <div><input type="number" placeholder="cost $" defaultValue={x.cost} onBlur={async e=>{ const val = e.target.value === '' ? '' : Number(e.target.value); if (val === x.cost) return; const nv = (x.j.invoices || []).map((r2, k) => k === x.idx ? [r2[0], r2[1], r2[2], r2[3], r2[4] || '', r2[5] || '', val] : r2); const { error } = await supabase.from('jobs').update({ invoices: nv }).eq('id', x.j.id); if (error) alert('SAVE FAILED: ' + error.message); else loadJobs() }} style={{ width:'100%', maxWidth:90, padding:'2px 6px', border:'0.5px solid #ddd', borderRadius:5, fontSize:11, textAlign:'right' }}/></div>
+                              <div style={{ fontSize:10.5, fontWeight:600, color: gmX !== null ? (gmX < 15 ? '#A32D2D' : '#2D7A3A') : '#ccc' }}>{gmX !== null ? gmX.toFixed(1) + '%' : '—'}</div>
                               <div>{x.od > 0 ? <span style={{ fontSize:10, fontWeight:700, color:'#fff', background:'#A32D2D', borderRadius:10, padding:'2px 8px' }}>{x.od}d OVERDUE</span> : <span style={{ fontSize:10, fontWeight:600, color:'#2D7A3A' }}>current</span>}</div>
                             </React.Fragment>
-                          ))}
+                          )})}
                         </div>
                       </div>
                     )}
                     {(() => {
                       const ap = rows.flatMap(r2 => (r2.j.payables || []).filter(p2 => !p2.paid).map(p2 => ({ j: r2.j, vendor: p2.vendor, amt: Number(p2.amount) || 0, due: p2.due || null }))).sort((a2, b2) => String(a2.due || '9999').localeCompare(String(b2.due || '9999')))
                       const start = new Date(todayISO)
-                      const wk = (d2) => { if (!d2) return 8; const diff = Math.floor((new Date(d2) - start) / 86400000); return diff < 0 ? 0 : Math.min(8, Math.floor(diff / 7)) }
-                      const inflow = Array(9).fill(0), outflow = Array(9).fill(0)
+                      const months = { '3m': 3, '6m': 6, '9m': 9, '12m': 12 }[fcHorizon] || 0
+                      const nB = months > 0 ? months : 8
+                      const bucketOf = (d2) => { if (!d2) return nB
+                        if (months > 0) { const dd = new Date(d2); const mi = (dd.getFullYear() - start.getFullYear()) * 12 + dd.getMonth() - start.getMonth(); return mi < 0 ? 0 : Math.min(nB, mi) }
+                        const diff = Math.floor((new Date(d2) - start) / 86400000); return diff < 0 ? 0 : Math.min(nB, Math.floor(diff / 7)) }
+                      const wk = bucketOf
+                      const inflow = Array(nB + 1).fill(0), outflow = Array(nB + 1).fill(0)
                       openInv.forEach(x2 => { inflow[wk(x2.due)] += x2.amt })
                       ap.forEach(x2 => { outflow[wk(x2.due)] += x2.amt })
                       const backlog = jobs.filter(j2 => !j2.pending_review && (CONTRACT_STAGES.includes(j2.stage) || j2.verbal_award)).map(j2 => ({ j: j2, remain: Math.max(0, effVal(j2) - (j2.invoices || []).reduce((s2, i2) => s2 + (Number(i2[2]) || 0), 0)) })).filter(x2 => x2.remain > 0).sort((a2, b2) => b2.remain - a2.remain)
                       const backlogSum = backlog.reduce((s2, x2) => s2 + x2.remain, 0)
-                      const wkLabel = (i2) => { if (i2 === 8) return 'Later / no date'; const d2 = new Date(start.getTime() + i2 * 7 * 86400000); return `Wk of ${d2.getMonth() + 1}/${d2.getDate()}` }
+                      const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+                      const wkLabel = (i2) => { if (i2 === nB) return 'Later / no date'
+                        if (months > 0) { const d2 = new Date(start.getFullYear(), start.getMonth() + i2, 1); return `${MON[d2.getMonth()]} ${d2.getFullYear()}` }
+                        const d2 = new Date(start.getTime() + i2 * 7 * 86400000); return `Wk of ${d2.getMonth() + 1}/${d2.getDate()}` }
                       let run = 0
-                      const rows9 = Array.from({ length: 9 }, (_, i2) => { const net = inflow[i2] - outflow[i2]; run += net; return { label: wkLabel(i2), inn: inflow[i2], out: outflow[i2], net, run } })
+                      const rows9 = Array.from({ length: nB + 1 }, (_, i2) => { const net = inflow[i2] - outflow[i2]; run += net; return { label: wkLabel(i2), inn: inflow[i2], out: outflow[i2], net, run } })
                       const dlCsv = () => {
                         const L = ['Period,AR Due In,AP Due Out,Net,Running']
                         rows9.forEach(r2 => L.push(`"${r2.label}",${r2.inn.toFixed(2)},${r2.out.toFixed(2)},${r2.net.toFixed(2)},${r2.run.toFixed(2)}`))
@@ -3442,8 +3462,11 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                       return (<>
                         <div style={card}>
                           <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:8 }}>
-                            <div style={{ fontWeight:500 }}>Cash Forecast — next 8 weeks</div>
-                            <span style={{ fontSize:10, color:'#999' }}>AR in from invoice due dates · AP out from payable due dates · overdue lands in week 1</span>
+                            <div style={{ fontWeight:500 }}>Cash Forecast</div>
+                            <select value={fcHorizon} onChange={e=>setFcHorizon(e.target.value)} style={{ padding:'3px 8px', fontSize:11, border:'0.5px solid #ccc', borderRadius:6 }}>
+                              <option value="8w">8 weeks</option><option value="3m">3 months</option><option value="6m">6 months</option><option value="9m">9 months</option><option value="12m">12 months</option>
+                            </select>
+                            <span style={{ fontSize:10, color:'#999' }}>AR in from invoice due dates · AP out from payable due dates · overdue lands in the first bucket</span>
                             <button onClick={dlCsv} style={{ marginLeft:'auto', padding:'4px 12px', fontSize:11, fontWeight:600, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:6, cursor:'pointer' }}>⬇ Download for Excel</button>
                           </div>
                           <div style={{ display:'grid', gridTemplateColumns:'1.2fr repeat(4,1fr)', gap:6, fontSize:12 }}>

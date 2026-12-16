@@ -30,6 +30,7 @@ export async function POST(request) {
       [/manufacturer|cabinet\s*line/i, () => job.manufacturer],
       [/no\.?\s*of\s*units|number\s*of\s*units|unit\s*count|total\s*units/i, () => job.units_override ?? job.total_residential_units],
       [/amenit/i, () => job.amenities_override ?? job.amenity_unit_count],
+      [/sales\s*tax/i, () => job.tax_rate],
       [/est\.?\s*delivery|delivery\s*date/i, () => job.est_delivery],
       [/no\.?\s*of\s*deliveries|deliveries/i, () => job.deliveries_count],
       [/truckloads?/i, () => job.deliveries_count || job.num_deliveries],

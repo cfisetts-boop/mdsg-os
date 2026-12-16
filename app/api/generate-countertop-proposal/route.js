@@ -104,7 +104,7 @@ export async function POST(request) {
 
     const isGW = brandAs === 'greenworks'
     const today = new Date()
-    const fmtMoney = (n) => (Number(n) < 0 ? '-$' : '$') + Math.abs(Number(n)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    const fmtMoney = (n) => (Number(n) < 0 ? '-$' : '$') + Math.abs(Math.round(Number(n) || 0)).toLocaleString() + '.00'
     const dateStr = `${today.getMonth()+1}/${today.getDate()}/${today.getFullYear()}`
     const proposalNum = (propNum && String(propNum).trim()) || `${isGW ? 'GW' : 'MDSG'}-CT-${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}${job ? '-' + (job.name || 'JOB').substring(0,3).toUpperCase() : ''}`
 
