@@ -1,0 +1,971 @@
+'use client'
+// ── Agent Portal ─────────────────────────────────────────────────────────────
+// Plan set → pages found → matrix read → elevations read one at a time
+// (2–3 AI reads each, majority vote) → person confirms → count → save to job
+// → per-elevation submittal PDF.
+//
+// The plan PDF never leaves the browser. pdf.js renders it locally, and only
+// small cropped JPEGs go to /api/portal/read — so 200MB plan sets work.
+
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { supabase } from '@/lib/supabase'
+import { computeCounts, relatedTypeNames, hingeFromSku, normName, isCabinetItem, elevationTotals } from '@/lib/portalCount'
+import { buildPacketPdf, buildSubmittalPdf } from '@/lib/portalPdf'
+
+// ── look ─────────────────────────────────────────────────────────────────────
+const PURPLE = '#3C3489'
+const BORDER = '#e5e5e0'
+const MUTED = '#888'
+const card = { background: '#fff', border: `0.5px solid ${BORDER}`, borderRadius: 10, padding: 16, marginBottom: 14 }
+const inp = { padding: '6px 9px', border: '0.5px solid #ccc', borderRadius: 6, fontSize: 12, boxSizing: 'border-box' }
+const lbl = { fontSize: 10, color: MUTED, display: 'block', marginBottom: 3, textTransform: 'uppercase', letterSpacing: 0.4 }
+const btn = (primary, disabled) => ({
+  padding: '7px 14px', fontSize: 12, borderRadius: 6, cursor: disabled ? 'not-allowed' : 'pointer',
+  border: primary ? 'none' : '0.5px solid #ccc', background: disabled ? '#ccc' : primary ? PURPLE : '#fff',
+  color: primary ? '#fff' : '#333', fontWeight: primary ? 600 : 400, whiteSpace: 'nowrap',
+})
+
+const TAGS = {
+  unit_matrix:    { label: 'Unit Matrix',    color: '#0d9488' },
+  amenity_matrix: { label: 'Amenity Matrix', color: '#ea580c' },
+  elevation:      { label: 'Elevations',     color: '#7c3aed' },
+  unit_plan:      { label: 'Unit Plan',      color: '#0891b2' },
+  spec:           { label: 'Spec / Finish',  color: '#d97706' },
+  ignore:         { label: 'Ignore',         color: '#b5b5b0' },
+}
+const PACKET_ORDER = ['unit_matrix', 'amenity_matrix', 'spec', 'unit_plan', 'elevation']
+const STATUS = {
+  agreed:   { bg: '#e8f5ec', fg: '#1d6b35', label: 'agreed' },
+  majority: { bg: '#fdf3dc', fg: '#8a5a00', label: '2 of 3' },
+  check:    { bg: '#fdf3dc', fg: '#8a5a00', label: 'low conf' },
+  review:   { bg: '#fbe9e9', fg: '#A32D2D', label: 'REVIEW' },
+  manual:   { bg: '#eef0fb', fg: PURPLE,    label: 'manual' },
+}
+const STEPS = ['Setup', 'Find Pages', 'Matrix', 'Elevations', 'Count', 'Submittals']
+const ROOMS = ['kitchen', 'bath', 'laundry', 'amenity', 'other']
+
+const uid = () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2))
+const emptySession = () => ({ pages: {}, matrix: [], matrixLog: [], elevations: [], printedTotal: null })
+
+// ── pdf.js (served from /public/pdfjs, loaded once) ──────────────────────────
+let pdfjsPromise = null
+function loadPdfjs() {
+  if (typeof window === 'undefined') return Promise.reject(new Error('browser only'))
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib)
+  if (pdfjsPromise) return pdfjsPromise
+  pdfjsPromise = new Promise((resolve, reject) => {
+    window.addEventListener('mdsg-pdfjs-ready', () => resolve(window.pdfjsLib), { once: true })
+    const s = document.createElement('script')
+    s.type = 'module'
+    s.textContent = `import * as p from '/pdfjs/pdf.min.mjs';
+p.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
+window.pdfjsLib = p; window.dispatchEvent(new Event('mdsg-pdfjs-ready'));`
+    document.head.appendChild(s)
+    setTimeout(() => { if (!window.pdfjsLib) { pdfjsPromise = null; reject(new Error('PDF viewer did not load — is public/pdfjs in the project?')) } }, 20000)
+  })
+  return pdfjsPromise
+}
+
+// ── canvas helpers ───────────────────────────────────────────────────────────
+const MAX_CANVAS_PX = 48_000_000
+
+async function renderRegion(page, rect, longSide) {
+  const base = page.getViewport({ scale: 1 })
+  const cw = base.width * rect.w, ch = base.height * rect.h
+  let scale = Math.min(longSide / Math.max(cw, ch), 10)
+  if (cw * ch * scale * scale > MAX_CANVAS_PX) scale = Math.sqrt(MAX_CANVAS_PX / (cw * ch))
+  const vp = page.getViewport({ scale, offsetX: -rect.x * base.width * scale, offsetY: -rect.y * base.height * scale })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(cw * scale))
+  canvas.height = Math.max(1, Math.round(ch * scale))
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height)
+  await page.render({ canvasContext: ctx, viewport: vp }).promise
+  return canvas
+}
+
+function scaleCanvas(src, maxLong) {
+  const s = Math.min(1, maxLong / Math.max(src.width, src.height))
+  if (s >= 1) return src
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(src.width * s)); c.height = Math.max(1, Math.round(src.height * s))
+  const ctx = c.getContext('2d')
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(src, 0, 0, c.width, c.height)
+  return c
+}
+function subCanvas(src, x, y, w, h) {
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h))
+  c.getContext('2d').drawImage(src, x, y, w, h, 0, 0, c.width, c.height)
+  return c
+}
+const jpegB64 = (canvas, q = 0.8) => canvas.toDataURL('image/jpeg', q).split(',')[1]
+const b64ToBytes = b64 => Uint8Array.from(atob(b64), ch => ch.charCodeAt(0))
+
+// Overview + overlapping zoom tiles (each ≤1568px) so small dimension text stays readable
+function aiImages(canvas, maxTiles = 4) {
+  const LONG = 1568
+  const out = [{ data: jpegB64(scaleCanvas(canvas, LONG), 0.8), media_type: 'image/jpeg' }]
+  if (Math.max(canvas.width, canvas.height) <= LONG * 1.2) return out
+  let cols = Math.max(1, Math.ceil(canvas.width / LONG)), rows = Math.max(1, Math.ceil(canvas.height / LONG))
+  while (cols * rows > maxTiles) { if (cols >= rows) cols--; else rows-- }
+  const ov = 0.06
+  const tw = canvas.width / cols, th = canvas.height / rows
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    if (cols * rows === 1) break
+    const x0 = Math.max(0, c * tw - tw * ov), y0 = Math.max(0, r * th - th * ov)
+    const x1 = Math.min(canvas.width, (c + 1) * tw + tw * ov), y1 = Math.min(canvas.height, (r + 1) * th + th * ov)
+    out.push({ data: jpegB64(scaleCanvas(subCanvas(canvas, x0, y0, x1 - x0, y1 - y0), LONG), 0.8), media_type: 'image/jpeg' })
+  }
+  // keep request well under Vercel's 4.5MB body limit
+  while (out.length > 1 && out.reduce((t, i) => t + i.data.length, 0) > 3_800_000) out.pop()
+  return out
+}
+
+// Title-block text + sheet number from the PDF text layer (free, no AI)
+const SHEET_RE = /^(?:[A-Z]{1,3})[-\s.]?\d{1,3}(?:\.\d{1,3})?[A-Z]?$/
+const IGNORE_DISCIPLINE = /^(S|M|E|P|FP|FA|C|L|T|G|PL|ME|EL|MP|EP)[-\s.]?\d/
+async function pageTextInfo(page) {
+  try {
+    const vp = page.getViewport({ scale: 1 })
+    const tc = await page.getTextContent()
+    const items = tc.items.filter(i => i.str && i.str.trim())
+    let sheet = null, best = 0
+    const tb = [], kw = []
+    for (const it of items) {
+      const [, , , d, x, y] = it.transform
+      const s = it.str.trim()
+      const inTitleBlock = x > vp.width * 0.7 || y < vp.height * 0.18
+      if (inTitleBlock) tb.push(s)
+      if (/ELEVATION|UNIT|MATRIX|MIX|SCHEDULE|CASEWORK|CABINET|AMENITY|KITCHEN|VANITY/i.test(s)) kw.push(s)
+      if (inTitleBlock && SHEET_RE.test(s.toUpperCase()) && Math.abs(d) > best) { best = Math.abs(d); sheet = s.toUpperCase().replace(/\s+/g, '') }
+    }
+    const text = (tb.join(' ').slice(0, 450) + ' | ' + [...new Set(kw)].join(' ').slice(0, 350)).trim()
+    return { sheet, text, hasText: items.length > 0 }
+  } catch { return { sheet: null, text: '', hasText: false } }
+}
+
+async function pool(items, limit, fn) {
+  const results = []; let i = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) { const k = i++; results[k] = await fn(items[k], k) }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+async function apiRead(payload) {
+  const res = await fetch('/api/portal/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+  let data = null
+  try { data = await res.json() } catch { throw new Error(`Server error ${res.status} (request too large or timed out)`) }
+  if (!data.success) throw new Error(data.error || 'AI read failed')
+  return data
+}
+
+function download(bytes, name, type = 'application/pdf') {
+  const url = URL.createObjectURL(new Blob([bytes], { type }))
+  const a = document.createElement('a'); a.href = url; a.download = name
+  document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+const safeName = s => String(s || 'Project').replace(/[^\w\s.-]/g, '').replace(/\s+/g, ' ').trim()
+
+// ── Page viewer with box drawing ─────────────────────────────────────────────
+function PageViewer({ pdf, pageNum, boxes, selectedId, onSelect, onDraw, height = 640 }) {
+  const wrapRef = useRef(null), canvasRef = useRef(null), taskRef = useRef(null)
+  const [zoom, setZoom] = useState(1)
+  const [size, setSize] = useState({ w: 0, h: 0 })
+  const [drag, setDrag] = useState(null)
+
+  useEffect(() => {
+    let cancelled = false
+    async function draw() {
+      if (!pdf || !pageNum || !wrapRef.current) return
+      const page = await pdf.getPage(pageNum)
+      if (cancelled) return
+      const base = page.getViewport({ scale: 1 })
+      const fitW = (wrapRef.current.clientWidth - 4) / base.width
+      let cssScale = fitW * zoom
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      let scale = cssScale * dpr
+      if (base.width * base.height * scale * scale > MAX_CANVAS_PX) scale = Math.sqrt(MAX_CANVAS_PX / (base.width * base.height))
+      const vp = page.getViewport({ scale })
+      const c = canvasRef.current
+      if (!c) return
+      c.width = Math.round(vp.width); c.height = Math.round(vp.height)
+      const cssW = base.width * cssScale, cssH = base.height * cssScale
+      c.style.width = cssW + 'px'; c.style.height = cssH + 'px'
+      setSize({ w: cssW, h: cssH })
+      if (taskRef.current) { try { taskRef.current.cancel() } catch {} }
+      const ctx = c.getContext('2d')
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height)
+      const task = page.render({ canvasContext: ctx, viewport: vp })
+      taskRef.current = task
+      try { await task.promise } catch (e) { if (e?.name !== 'RenderingCancelledException') console.error(e) }
+    }
+    draw()
+    return () => { cancelled = true }
+  }, [pdf, pageNum, zoom])
+
+  const pos = e => {
+    const r = e.currentTarget.getBoundingClientRect()
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }
+  }
+  const down = e => { if (e.button !== 0 || !onDraw) return; e.preventDefault(); const p = pos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }) }
+  const move = e => { if (!drag) return; const p = pos(e); setDrag(d => ({ ...d, x1: p.x, y1: p.y })) }
+  const up = () => {
+    if (!drag) return
+    const rect = { x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) }
+    setDrag(null)
+    if (rect.w > 0.01 && rect.h > 0.01) onDraw(rect)
+  }
+  const pct = v => (v * 100) + '%'
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6, fontSize: 11, color: MUTED }}>
+        <span>Zoom</span>
+        {[1, 1.5, 2, 3, 4].map(z => (
+          <button key={z} onClick={() => setZoom(z)} style={{ ...btn(zoom === z), padding: '3px 9px', fontSize: 11 }}>{z === 1 ? 'Fit' : z + '×'}</button>
+        ))}
+        {onDraw && <span style={{ marginLeft: 8 }}>Drag a box around one elevation (include its title and dimension strings).</span>}
+      </div>
+      <div ref={wrapRef} style={{ height, overflow: 'auto', border: `0.5px solid ${BORDER}`, borderRadius: 8, background: '#f0f0ed' }}>
+        <div style={{ position: 'relative', width: size.w || '100%', height: size.h || 200 }}>
+          <canvas ref={canvasRef} style={{ display: 'block' }} />
+          <div onMouseDown={down} onMouseMove={move} onMouseUp={up} onMouseLeave={up}
+            style={{ position: 'absolute', inset: 0, cursor: onDraw ? 'crosshair' : 'default' }}>
+            {(boxes || []).map(b => (
+              <div key={b.id} onMouseDown={e => { e.stopPropagation(); onSelect && onSelect(b.id) }}
+                style={{ position: 'absolute', left: pct(b.rect.x), top: pct(b.rect.y), width: pct(b.rect.w), height: pct(b.rect.h),
+                  border: `2px solid ${b.id === selectedId ? '#e11d48' : b.color || PURPLE}`, background: b.id === selectedId ? 'rgba(225,29,72,0.08)' : 'rgba(60,52,137,0.06)', cursor: 'pointer' }}>
+                <span style={{ position: 'absolute', left: 0, top: -18, fontSize: 10, background: b.id === selectedId ? '#e11d48' : b.color || PURPLE, color: '#fff', padding: '1px 5px', borderRadius: 3, whiteSpace: 'nowrap' }}>{b.label || 'new'}</span>
+              </div>
+            ))}
+            {drag && (
+              <div style={{ position: 'absolute', left: pct(Math.min(drag.x0, drag.x1)), top: pct(Math.min(drag.y0, drag.y1)), width: pct(Math.abs(drag.x1 - drag.x0)), height: pct(Math.abs(drag.y1 - drag.y0)), border: '2px dashed #e11d48' }} />
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function Badge({ status }) {
+  const s = STATUS[status] || STATUS.manual
+  return <span style={{ background: s.bg, color: s.fg, fontSize: 9.5, fontWeight: 600, padding: '2px 6px', borderRadius: 8 }}>{s.label}</span>
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
+  const [step, setStep] = useState(0)
+  const [jobId, setJobId] = useState('')
+  const [sessionId, setSessionId] = useState(null)
+  const [sessionName, setSessionName] = useState('')
+  const [session, setSession] = useState(emptySession)
+  const [fileInfo, setFileInfo] = useState(null)       // { name, pages, size }
+  const [pdfVer, setPdfVer] = useState(0)
+  const [thumbs, setThumbs] = useState({})             // n → dataURL (memory only)
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const [saveState, setSaveState] = useState('')       // '', 'saving', 'saved', 'local'
+  const [savedList, setSavedList] = useState([])
+  const [tagFilter, setTagFilter] = useState('all')
+  const [scan, setScan] = useState(null)               // { done, total, running }
+  const [matrixPage, setMatrixPage] = useState(null)
+  const [matrixBox, setMatrixBox] = useState(null)
+  const [replaceMode, setReplaceMode] = useState(true)
+  const [elevPage, setElevPage] = useState(null)
+  const [selId, setSelId] = useState(null)
+  const [previews, setPreviews] = useState({})         // elevation id → dataURL
+  const [subOpts, setSubOpts] = useState({ size: 'tabloid', cover: true, onlyConfirmed: false })
+
+  const pdfRef = useRef(null)
+  const bytesRef = useRef(null)
+  const stopRef = useRef(false)
+  const job = jobs.find(j => String(j.id) === String(jobId))
+
+  const patch = useCallback(fn => setSession(s => ({ ...s, ...fn(s) })), [])
+  const setPageInfo = useCallback((n, info) => setSession(s => ({ ...s, pages: { ...s.pages, [n]: { ...(s.pages[n] || {}), ...info } } })), [])
+  const updateElev = useCallback((id, fn) => setSession(s => ({ ...s, elevations: s.elevations.map(e => e.id === id ? { ...e, ...fn(e) } : e) })), [])
+
+  const counts = useMemo(() => computeCounts(session), [session])
+  const pagesArr = useMemo(() => Object.entries(session.pages).map(([n, p]) => ({ n: Number(n), ...p })).sort((a, b) => a.n - b.n), [session.pages])
+  const byTag = t => pagesArr.filter(p => p.tag === t)
+  const sel = session.elevations.find(e => e.id === selId) || null
+  const matrixNames = session.matrix.map(m => m.name)
+
+  // ── saved sessions ─────────────────────────────────────────────────────────
+  const loadSavedList = useCallback(async (jid) => {
+    if (!jid) { setSavedList([]); return }
+    const { data, error } = await supabase.from('takeoff_portal_sessions').select('id,name,file_name,page_count,updated_at').eq('job_id', String(jid)).order('updated_at', { ascending: false })
+    if (error) {
+      const local = typeof localStorage !== 'undefined' ? localStorage.getItem('mdsg-portal-' + jid) : null
+      setSavedList(local ? [{ id: 'local', name: 'Saved on this computer', ...JSON.parse(local).meta }] : [])
+    } else setSavedList(data || [])
+  }, [])
+  useEffect(() => { loadSavedList(jobId) }, [jobId, loadSavedList])
+
+  async function openSaved(id) {
+    setErr('')
+    if (id === 'local') {
+      const raw = JSON.parse(localStorage.getItem('mdsg-portal-' + jobId) || 'null')
+      if (raw) { setSession({ ...emptySession(), ...raw.data }); setSessionName(raw.meta?.name || ''); setSessionId(null) }
+      return
+    }
+    const { data, error } = await supabase.from('takeoff_portal_sessions').select('*').eq('id', id).single()
+    if (error) return setErr(error.message)
+    setSession({ ...emptySession(), ...(data.data || {}) })
+    setSessionName(data.name || ''); setSessionId(data.id)
+    if (fileInfo && data.page_count && fileInfo.pages !== data.page_count)
+      setErr(`Heads up: this saved takeoff was made on a ${data.page_count}-page plan set but the open PDF has ${fileInfo.pages} pages.`)
+  }
+
+  const saveTimer = useRef(null)
+  const saveNow = useCallback(async (opts = {}) => {
+    if (!jobId) return
+    setSaveState('saving')
+    const meta = { name: sessionName || job?.name || 'Takeoff', file_name: fileInfo?.name || null, page_count: fileInfo?.pages || null }
+    const row = { job_id: String(jobId), name: meta.name, file_name: meta.file_name, page_count: meta.page_count, data: session, created_by: userName || null, updated_at: new Date().toISOString() }
+    let res
+    if (sessionId) res = await supabase.from('takeoff_portal_sessions').update(row).eq('id', sessionId).select('id').single()
+    else res = await supabase.from('takeoff_portal_sessions').insert(row).select('id').single()
+    if (res.error) {
+      try { localStorage.setItem('mdsg-portal-' + jobId, JSON.stringify({ meta, data: session })) } catch {}
+      setSaveState('local')
+    } else {
+      if (!sessionId) setSessionId(res.data.id)
+      setSaveState('saved')
+      if (opts.refresh) loadSavedList(jobId)
+    }
+  }, [jobId, sessionId, sessionName, session, fileInfo, job, userName, loadSavedList])
+
+  // autosave 3s after any change, once a job is chosen and something exists
+  useEffect(() => {
+    if (!jobId || (!session.matrix.length && !session.elevations.length && !Object.keys(session.pages).length)) return
+    clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => saveNow(), 3000)
+    return () => clearTimeout(saveTimer.current)
+  }, [session]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── open plan PDF ──────────────────────────────────────────────────────────
+  async function openPdf(file) {
+    if (!file) return
+    setErr(''); setBusy('Opening plan set…')
+    try {
+      const lib = await loadPdfjs()
+      const buf = new Uint8Array(await file.arrayBuffer())
+      bytesRef.current = buf
+      if (pdfRef.current) { try { await pdfRef.current.destroy() } catch {} }
+      const pdf = await lib.getDocument({ data: buf.slice() }).promise   // copy: pdf.js detaches its buffer
+      pdfRef.current = pdf
+      setFileInfo({ name: file.name, pages: pdf.numPages, size: file.size })
+      setThumbs({}); setPreviews({}); setPdfVer(v => v + 1)
+      if (!sessionName) setSessionName(job?.name || file.name.replace(/\.pdf$/i, ''))
+      setBusy('')
+      // if a saved takeoff is loaded, just rebuild thumbnails (no AI)
+      if (Object.keys(session.pages).length) renderThumbsOnly()
+    } catch (e) { setBusy(''); setErr('Could not open PDF: ' + e.message) }
+  }
+
+  async function renderThumb(page) {
+    const c = await renderRegion(page, { x: 0, y: 0, w: 1, h: 1 }, 1000)
+    return c.toDataURL('image/jpeg', 0.6)
+  }
+
+  async function renderThumbsOnly() {
+    const pdf = pdfRef.current; if (!pdf) return
+    for (let n = 1; n <= pdf.numPages; n++) {
+      if (stopRef.current) break
+      const page = await pdf.getPage(n)
+      const url = await renderThumb(page)
+      page.cleanup()
+      setThumbs(t => ({ ...t, [n]: url }))
+    }
+  }
+
+  // ── Step 2: find pages ─────────────────────────────────────────────────────
+  async function scanPages(onlyMissing) {
+    const pdf = pdfRef.current
+    if (!pdf) return setErr('Open the plan set PDF first (Setup).')
+    setErr(''); stopRef.current = false
+    const total = pdf.numPages
+    setScan({ done: 0, total, running: true, ai: 0 })
+    const inflight = new Set()
+    let pending = []
+    const flush = async () => {
+      if (!pending.length) return
+      const batch = pending; pending = []
+      const p = apiRead({ kind: 'classify', pages: batch })
+        .then(r => {
+          r.pages.forEach(pg => {
+            const pre = batch.find(b => b.n === pg.n)
+            setPageInfo(pg.n, { tag: pg.tag, sheet: pg.sheet || pre?.sheet || null, title: pg.title, unit_types: pg.unit_types, confidence: pg.confidence, source: 'ai' })
+          })
+        })
+        .catch(e => { batch.forEach(b => setPageInfo(b.n, { tag: 'ignore', sheet: b.sheet, source: 'error', error: e.message })); setErr('Some pages failed to classify: ' + e.message) })
+        .finally(() => { inflight.delete(p); setScan(s => s && ({ ...s, ai: s.ai + batch.length })) })
+      inflight.add(p)
+      if (inflight.size >= 3) await Promise.race(inflight)
+    }
+    for (let n = 1; n <= total; n++) {
+      if (stopRef.current) break
+      const page = await pdf.getPage(n)
+      const canvas = await renderRegion(page, { x: 0, y: 0, w: 1, h: 1 }, 1000)
+      const url = canvas.toDataURL('image/jpeg', 0.6)
+      setThumbs(t => ({ ...t, [n]: url }))
+      const existing = session.pages[n]
+      if (!(onlyMissing && existing?.tag)) {
+        const info = await pageTextInfo(page)
+        if (info.sheet && IGNORE_DISCIPLINE.test(info.sheet)) {
+          setPageInfo(n, { tag: 'ignore', sheet: info.sheet, title: 'Other discipline', source: 'rule' })
+        } else {
+          pending.push({ n, sheet: info.sheet, text: info.text, image: { data: url.split(',')[1], media_type: 'image/jpeg' } })
+          if (pending.length >= 6) await flush()
+        }
+      }
+      page.cleanup()
+      setScan(s => s && ({ ...s, done: n }))
+    }
+    await flush()
+    await Promise.all(inflight)
+    setScan(s => s && ({ ...s, running: false }))
+  }
+
+  async function downloadPacket() {
+    if (!bytesRef.current) return setErr('Open the plan set PDF first.')
+    const nums = PACKET_ORDER.flatMap(t => byTag(t).map(p => p.n))
+    if (!nums.length) return setErr('No pages are tagged yet.')
+    setBusy('Building takeoff packet…')
+    try {
+      const out = await buildPacketPdf(bytesRef.current, nums)
+      download(out, `${safeName(job?.name || sessionName)} - Takeoff Packet.pdf`)
+    } catch (e) { setErr('Packet failed: ' + e.message) }
+    setBusy('')
+  }
+
+  // ── Step 3: matrix ─────────────────────────────────────────────────────────
+  async function readMatrix(kind) {
+    const pdf = pdfRef.current
+    if (!pdf || !matrixPage) return
+    setErr(''); setBusy('Reading matrix (2 independent reads)…')
+    try {
+      const page = await pdf.getPage(matrixPage)
+      const rect = matrixBox || { x: 0, y: 0, w: 1, h: 1 }
+      const canvas = await renderRegion(page, rect, matrixBox ? 3000 : 3600)
+      const r = await apiRead({ kind: 'matrix', matrixKind: kind, images: aiImages(canvas, 4) })
+      patch(s => {
+        let matrix = [...s.matrix]
+        for (const u of r.units) {
+          const i = matrix.findIndex(m => normName(m.name) === normName(u.name))
+          const row = { id: uid(), name: u.name, qty: Number(u.qty) || 0, alt_qty: u.alt_qty, is_amenity: !!u.is_amenity, status: u.status, source_page: matrixPage }
+          if (i === -1) matrix.push(row)
+          else matrix[i] = replaceMode ? { ...matrix[i], ...row, id: matrix[i].id } : { ...matrix[i], qty: (Number(matrix[i].qty) || 0) + row.qty, status: row.status === 'review' ? 'review' : matrix[i].status }
+        }
+        const log = [...(s.matrixLog || []), { page: matrixPage, kind, types: r.units.length, units: r.units.reduce((t, u) => t + (Number(u.qty) || 0), 0), printed_total: r.printed_total, at: new Date().toISOString() }]
+        return { matrix, matrixLog: log, printedTotal: kind === 'unit' && r.printed_total ? r.printed_total : s.printedTotal }
+      })
+    } catch (e) { setErr('Matrix read failed: ' + e.message) }
+    setBusy('')
+  }
+  const setMatrixRow = (id, fields) => patch(s => ({ matrix: s.matrix.map(m => m.id === id ? { ...m, ...fields } : m) }))
+
+  // ── Step 4: elevations ─────────────────────────────────────────────────────
+  function addElevation(rect) {
+    const pg = session.pages[elevPage] || {}
+    const e = { id: uid(), page: elevPage, rect, sheet: pg.sheet || null, label: '', room: 'kitchen', applies_to: [], items: [], confirmed: false, reads_used: 0 }
+    patch(s => ({ elevations: [...s.elevations, e] }))
+    setSelId(e.id)
+    makePreview(e)
+  }
+
+  async function makePreview(e) {
+    const pdf = pdfRef.current; if (!pdf) return
+    try {
+      const page = await pdf.getPage(e.page)
+      const c = await renderRegion(page, e.rect, 700)
+      setPreviews(p => ({ ...p, [e.id]: c.toDataURL('image/jpeg', 0.75) }))
+    } catch {}
+  }
+  useEffect(() => {   // previews for a loaded session
+    if (!pdfRef.current) return
+    session.elevations.filter(e => !previews[e.id]).slice(0, 40).forEach(makePreview)
+  }, [pdfVer, session.elevations.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function readElevation(e) {
+    const pdf = pdfRef.current
+    if (!pdf) throw new Error('Open the plan set PDF first.')
+    updateElev(e.id, () => ({ reading: true, error: null }))
+    try {
+      const page = await pdf.getPage(e.page)
+      const canvas = await renderRegion(page, e.rect, 3200)
+      const r = await apiRead({ kind: 'elevation', images: aiImages(canvas, 4), context: { label: e.label, sheet: e.sheet } })
+      let applies = e.applies_to || []
+      if (!applies.length) {
+        const guesses = [...(r.unit_types_shown || []), ...((session.pages[e.page] || {}).unit_types || [])]
+        applies = [...new Set(guesses.flatMap(g => relatedTypeNames(g, matrixNames)))]
+      }
+      updateElev(e.id, () => ({
+        reading: false, label: e.label || r.label, room: ROOMS.includes(r.room) ? r.room : 'other',
+        items: r.items.map(i => ({ ...i, id: uid() })), applies_to: applies,
+        appliances: r.appliances, edge_returns: r.edge_returns, notes: r.notes,
+        reads_used: r.reads_used, unanimous: r.unanimous, confirmed: false, model: r.model,
+      }))
+    } catch (x) {
+      updateElev(e.id, () => ({ reading: false, error: x.message }))
+    }
+  }
+
+  async function readAllUnread() {
+    const todo = session.elevations.filter(e => !(e.items || []).length && !e.reading)
+    if (!todo.length) return
+    setBusy(`Reading ${todo.length} elevations…`)
+    await pool(todo, 2, e => readElevation(e))
+    setBusy('')
+  }
+
+  function setItem(eid, itemId, fields) {
+    updateElev(eid, e => ({ items: e.items.map(i => i.id === itemId ? { ...i, ...fields, status: fields.status || 'manual' } : i), confirmed: false }))
+  }
+
+  // ── Step 5: save to job ────────────────────────────────────────────────────
+  async function saveToJob() {
+    if (!jobId) return setErr('Pick a job in Setup first.')
+    if (!counts.rows.length) return setErr('No unit types yet — read the matrix first.')
+    const warn = []
+    if (counts.typesWithoutElevations.length) warn.push(`${counts.typesWithoutElevations.length} unit types have NO elevations (they will save with 0 cabinets)`)
+    if (counts.unconfirmed.length) warn.push(`${counts.unconfirmed.length} elevations are not confirmed`)
+    if (counts.reviewLines) warn.push(`${counts.reviewLines} lines are still flagged REVIEW`)
+    const ok = window.confirm(`This REPLACES the current cabinet list on "${job?.name}".\n\nTotal: ${counts.grandCabs.toLocaleString()} cabinets across ${counts.rows.length} unit types.${warn.length ? '\n\nWarnings:\n• ' + warn.join('\n• ') : ''}\n\nSave to job?`)
+    if (!ok) return
+    setBusy('Saving cabinet list to job…'); setErr('')
+    try {
+      await supabase.from('cabinet_line_items').delete().eq('job_id', jobId)
+      await supabase.from('unit_types').delete().eq('job_id', jobId)
+      for (let i = 0; i < counts.rows.length; i++) {
+        const r = counts.rows[i]
+        const { data: ut, error } = await supabase.from('unit_types').insert({
+          job_id: jobId, unit_type_name: r.name, unit_quantity: r.qty || 1, cabinet_count: r.cabsPerUnit,
+          total_cubes: 0, manufacturer_price: 0, sort_order: i,
+        }).select().single()
+        if (error) throw error
+        const lines = r.skus.map((s, j) => ({
+          unit_type_id: ut.id, job_id: jobId, sku: s.sku, description: s.desc || '', door_style: '', finish: '',
+          hinge_side: hingeFromSku(s.sku), quantity: s.qty, extended_price: 0, sort_order: s.category === 'cabinet' ? j : 1000 + j,
+        }))
+        if (lines.length) { const { error: le } = await supabase.from('cabinet_line_items').insert(lines); if (le) throw le }
+      }
+      await supabase.from('jobs').update({ total_cabinet_count: counts.grandCabs, unit_type_count: counts.rows.length }).eq('id', jobId)
+      await supabase.from('activity_log').insert({ job_id: jobId, user_name: userName || 'MDSG', action: `Agent Portal takeoff saved — ${counts.rows.length} unit types · ${counts.grandCabs.toLocaleString()} cabinets · ${session.elevations.length} elevations` })
+      setBusy('')
+      alert(`Saved: ${counts.grandCabs.toLocaleString()} cabinets to ${job?.name}.`)
+      if (onComplete) onComplete()
+    } catch (e) { setBusy(''); setErr('Save to job failed: ' + (e.message || e)) }
+  }
+
+  function downloadCsv() {
+    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const lines = [['Unit Type', 'Units', 'SKU', 'Qty / Unit', 'Total Qty', 'Category', 'Description'].map(esc).join(',')]
+    counts.rows.forEach(r => r.skus.forEach(s => lines.push([r.name, r.qty, s.sku, s.qty, s.qty * r.qty, s.category, s.desc].map(esc).join(','))))
+    lines.push('', ['PROJECT ROLL-UP', '', 'SKU', '', 'Total Qty', 'Category', 'Description'].map(esc).join(','))
+    counts.skuRollup.forEach(s => lines.push(['', '', s.sku, '', s.qty, s.category, s.desc].map(esc).join(',')))
+    download(new TextEncoder().encode(lines.join('\n')), `${safeName(job?.name || sessionName)} - Cabinet Count.csv`, 'text/csv')
+  }
+
+  // ── Step 6: submittal PDF ──────────────────────────────────────────────────
+  async function makeSubmittal() {
+    const pdf = pdfRef.current
+    if (!pdf) return setErr('Open the plan set PDF first — the elevation images come from it.')
+    const roomOrder = { kitchen: 0, bath: 1, laundry: 2, amenity: 3, other: 4 }
+    const typeOrder = new Map(session.matrix.map((m, i) => [normName(m.name), i]))
+    const firstType = e => Math.min(...(e.applies_to || []).map(a => typeOrder.get(normName(a)) ?? 999), 999)
+    const els = session.elevations
+      .filter(e => (e.items || []).length && (!subOpts.onlyConfirmed || e.confirmed))
+      .sort((a, b) => firstType(a) - firstType(b) || (roomOrder[a.room] ?? 9) - (roomOrder[b.room] ?? 9) || a.page - b.page)
+    if (!els.length) return setErr(subOpts.onlyConfirmed ? 'No confirmed elevations yet.' : 'No elevations have been read yet.')
+    setErr('')
+    try {
+      const images = {}
+      for (let i = 0; i < els.length; i++) {
+        setBusy(`Rendering elevation ${i + 1} of ${els.length}…`)
+        const page = await pdf.getPage(els[i].page)
+        const c = await renderRegion(page, els[i].rect, 2600)
+        images[els[i].id] = b64ToBytes(jpegB64(c, 0.85))
+      }
+      setBusy('Building submittal PDF…')
+      let logo = null
+      try { const lr = await fetch('/mdsg-logo.png'); if (lr.ok) logo = new Uint8Array(await lr.arrayBuffer()) } catch {}
+      const out = await buildSubmittalPdf({
+        job: { name: job?.name || sessionName, address: job?.address || job?.project_address || job?.location || '', gc: job?.gc_name || job?.gc || job?.contractor || '' },
+        elevations: els, matrix: session.matrix, counts, images,
+        opts: { size: subOpts.size, cover: subOpts.cover, preparedBy: userName, logo },
+      })
+      download(out, `${safeName(job?.name || sessionName)} - Cabinet Elevation Submittal.pdf`)
+    } catch (e) { setErr('Submittal failed: ' + e.message) }
+    setBusy('')
+  }
+
+  // ═══ RENDER ════════════════════════════════════════════════════════════════
+  const pdfReady = !!pdfRef.current && !!fileInfo
+  const elevPages = byTag('elevation')
+  const otherPlanPages = byTag('unit_plan')
+  const matrixPages = [...byTag('unit_matrix'), ...byTag('amenity_matrix')]
+  const matrixUnits = session.matrix.filter(m => !m.is_amenity).reduce((t, m) => t + (Number(m.qty) || 0), 0)
+
+  useEffect(() => { if (!matrixPage && matrixPages.length) setMatrixPage(matrixPages[0].n) }, [matrixPages.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!elevPage && elevPages.length) setElevPage(elevPages[0].n) }, [elevPages.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <div style={{ maxWidth: 1400, margin: '0 auto' }}>
+      {/* header + steps */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 15, fontWeight: 600 }}>🧭 Agent Portal</div>
+        <div style={{ fontSize: 12, color: MUTED }}>{job ? job.name : 'No job selected'}{fileInfo ? ` · ${fileInfo.name} (${fileInfo.pages} pages)` : ''}</div>
+        <div style={{ flex: 1 }} />
+        {saveState && <span style={{ fontSize: 11, color: saveState === 'local' ? '#A32D2D' : MUTED }}>
+          {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? '✓ Saved' : 'Saved on this computer only — run database/agent_portal.sql in Supabase'}
+        </span>}
+        <button style={btn(false, !jobId)} disabled={!jobId} onClick={() => saveNow({ refresh: true })}>Save</button>
+      </div>
+      <div style={{ display: 'flex', gap: 4, marginBottom: 14, flexWrap: 'wrap' }}>
+        {STEPS.map((s, i) => (
+          <div key={s} onClick={() => setStep(i)} style={{ padding: '7px 14px', borderRadius: 18, fontSize: 12, cursor: 'pointer',
+            background: step === i ? PURPLE : '#fff', color: step === i ? '#fff' : '#444', border: `0.5px solid ${step === i ? PURPLE : '#ddd'}` }}>
+            {i + 1}. {s}
+          </div>
+        ))}
+      </div>
+      {busy && <div style={{ ...card, background: '#f5f3ff', borderColor: '#ddd6fe', color: '#5b21b6', fontSize: 12, padding: 10 }}>⏳ {busy}</div>}
+      {err && <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', color: '#A32D2D', fontSize: 12, padding: 10, display: 'flex' }}>
+        <span style={{ flex: 1 }}>{err}</span><span style={{ cursor: 'pointer' }} onClick={() => setErr('')}>✕</span></div>}
+
+      {/* ── 1. SETUP ── */}
+      {step === 0 && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+          <div style={card}>
+            <label style={lbl}>Job</label>
+            <select value={jobId} onChange={e => { setJobId(e.target.value); setSessionId(null) }} style={{ ...inp, width: '100%', marginBottom: 12 }}>
+              <option value="">Choose a job…</option>
+              {jobs.map(j => <option key={j.id} value={j.id}>{j.name}</option>)}
+            </select>
+            <label style={lbl}>Takeoff name</label>
+            <input value={sessionName} onChange={e => setSessionName(e.target.value)} placeholder="e.g. Bid set 11/2026" style={{ ...inp, width: '100%', marginBottom: 12 }} />
+            <label style={lbl}>Plan set PDF (stays on this computer)</label>
+            <label style={{ display: 'block', border: '1.5px dashed #ccc', borderRadius: 8, padding: 26, textAlign: 'center', cursor: 'pointer', background: '#fafaf8' }}>
+              <div style={{ fontSize: 13, color: '#555' }}>{fileInfo ? `✓ ${fileInfo.name} — ${fileInfo.pages} pages (${(fileInfo.size / 1048576).toFixed(1)} MB)` : 'Click to open the full plan set PDF'}</div>
+              <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>Any size. Nothing is uploaded except the small crops the AI reads.</div>
+              <input type="file" accept="application/pdf,.pdf" style={{ display: 'none' }} onChange={e => openPdf(e.target.files?.[0])} />
+            </label>
+            {pdfReady && <button style={{ ...btn(true), marginTop: 12 }} onClick={() => setStep(1)}>Next: find pages →</button>}
+          </div>
+          <div style={card}>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Saved takeoffs for this job</div>
+            {!jobId && <div style={{ fontSize: 12, color: MUTED }}>Pick a job to see saved takeoffs.</div>}
+            {jobId && !savedList.length && <div style={{ fontSize: 12, color: MUTED }}>None yet.</div>}
+            {savedList.map(s => (
+              <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 0', borderTop: `0.5px solid ${BORDER}`, fontSize: 12 }}>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 500 }}>{s.name}</div>
+                  <div style={{ color: MUTED, fontSize: 11 }}>{s.file_name || ''}{s.page_count ? ` · ${s.page_count} pages` : ''}{s.updated_at ? ` · ${new Date(s.updated_at).toLocaleString()}` : ''}</div>
+                </div>
+                <button style={btn(false)} onClick={() => openSaved(s.id)}>Load</button>
+              </div>
+            ))}
+            <div style={{ fontSize: 11, color: MUTED, marginTop: 10, lineHeight: 1.5 }}>
+              Loading a saved takeoff brings back the page tags, matrix and every elevation box and count. Re-open the same plan PDF on the left so the elevation images can be redrawn.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 2. FIND PAGES ── */}
+      {step === 1 && (
+        <div>
+          <div style={{ ...card, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button style={btn(true, !pdfReady || scan?.running)} disabled={!pdfReady || scan?.running} onClick={() => scanPages(false)}>🔍 Scan & tag all pages</button>
+            {pagesArr.length > 0 && <button style={btn(false, !pdfReady || scan?.running)} disabled={!pdfReady || scan?.running} onClick={() => scanPages(true)}>Tag untagged only</button>}
+            {scan?.running && <button style={btn(false)} onClick={() => { stopRef.current = true }}>Stop</button>}
+            {scan && <span style={{ fontSize: 12, color: MUTED }}>Rendered {scan.done}/{scan.total} · AI tagged {scan.ai}{scan.running ? '' : ' · done'}</span>}
+            <div style={{ flex: 1 }} />
+            <button style={btn(false, !pagesArr.length)} disabled={!pagesArr.length} onClick={downloadPacket}>⬇ Download Takeoff Packet PDF</button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+            {['all', ...Object.keys(TAGS)].map(t => {
+              const n = t === 'all' ? pagesArr.length : byTag(t).length
+              return <div key={t} onClick={() => setTagFilter(t)} style={{ padding: '5px 11px', borderRadius: 14, fontSize: 11.5, cursor: 'pointer',
+                border: `1.5px solid ${tagFilter === t ? (TAGS[t]?.color || PURPLE) : '#ddd'}`, background: '#fff', color: TAGS[t]?.color || '#333', fontWeight: 600 }}>
+                {t === 'all' ? 'All' : TAGS[t].label} {n}</div>
+            })}
+            <span style={{ fontSize: 11, color: MUTED, alignSelf: 'center', marginLeft: 6 }}>Fix any wrong tag with its dropdown. The packet = Matrix + Spec + Unit Plan + Elevation pages.</span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 10 }}>
+            {pagesArr.filter(p => tagFilter === 'all' || p.tag === tagFilter).map(p => (
+              <div key={p.n} style={{ background: '#fff', border: `2px solid ${TAGS[p.tag]?.color || '#ddd'}`, borderRadius: 8, padding: 6 }}>
+                <div style={{ height: 130, background: '#f5f5f3', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: 4 }}>
+                  {thumbs[p.n] ? <img src={thumbs[p.n]} alt={'p' + p.n} style={{ maxWidth: '100%', maxHeight: 130 }} /> : <span style={{ fontSize: 11, color: MUTED }}>page {p.n}</span>}
+                </div>
+                <div style={{ fontSize: 11, marginTop: 5, fontWeight: 600 }}>p.{p.n} {p.sheet ? `· ${p.sheet}` : ''}</div>
+                <div style={{ fontSize: 10.5, color: MUTED, height: 28, overflow: 'hidden' }}>{p.title || ''}{p.unit_types?.length ? ` · ${p.unit_types.join(', ')}` : ''}</div>
+                <select value={p.tag || 'ignore'} onChange={e => setPageInfo(p.n, { tag: e.target.value, source: 'user' })} style={{ ...inp, width: '100%', marginTop: 4, color: TAGS[p.tag]?.color, fontWeight: 600 }}>
+                  {Object.entries(TAGS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                </select>
+              </div>
+            ))}
+          </div>
+          {pagesArr.length > 0 && <div style={{ marginTop: 14 }}><button style={btn(true)} onClick={() => setStep(2)}>Next: read the matrix →</button></div>}
+        </div>
+      )}
+
+      {/* ── 3. MATRIX ── */}
+      {step === 2 && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.3fr) minmax(0,1fr)', gap: 14 }}>
+          <div style={card}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+              <label style={{ ...lbl, margin: 0 }}>Page</label>
+              <select value={matrixPage || ''} onChange={e => { setMatrixPage(Number(e.target.value)); setMatrixBox(null) }} style={inp}>
+                <option value="">—</option>
+                {matrixPages.map(p => <option key={p.n} value={p.n}>p.{p.n} {p.sheet || ''} · {TAGS[p.tag].label}</option>)}
+                <optgroup label="All pages">{pagesArr.map(p => <option key={'a' + p.n} value={p.n}>p.{p.n} {p.sheet || ''}</option>)}</optgroup>
+              </select>
+              {matrixBox && <button style={btn(false)} onClick={() => setMatrixBox(null)}>Clear box</button>}
+            </div>
+            {pdfReady && matrixPage
+              ? <PageViewer key={'m' + pdfVer} pdf={pdfRef.current} pageNum={matrixPage} height={560}
+                  boxes={matrixBox ? [{ id: 'mb', rect: matrixBox, label: 'matrix table' }] : []} selectedId="mb" onDraw={setMatrixBox} />
+              : <div style={{ fontSize: 12, color: MUTED }}>{pdfReady ? 'Tag a page as Unit Matrix in step 2, or pick any page above.' : 'Open the plan PDF in Setup.'}</div>}
+            <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button style={btn(true, !matrixPage || !!busy)} disabled={!matrixPage || !!busy} onClick={() => readMatrix('unit')}>Read {matrixBox ? 'box' : 'whole page'} as Unit Matrix</button>
+              <button style={btn(false, !matrixPage || !!busy)} disabled={!matrixPage || !!busy} onClick={() => readMatrix('amenity')}>Read as Amenity list</button>
+              <label style={{ fontSize: 11, color: '#555', display: 'flex', gap: 4, alignItems: 'center' }}>
+                <input type="checkbox" checked={!replaceMode} onChange={e => setReplaceMode(!e.target.checked)} />
+                Add to existing counts (matrix split across pages / buildings)
+              </label>
+            </div>
+            <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>Tip: a box drawn tightly around just the table reads far more reliably than a whole 36" sheet.</div>
+          </div>
+
+          <div style={card}>
+            <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>Unit types ({session.matrix.length})</div>
+              <button style={btn(false)} onClick={() => patch(s => ({ matrix: [...s.matrix, { id: uid(), name: '', qty: 1, is_amenity: false, status: 'manual' }] }))}>+ Row</button>
+            </div>
+            <div style={{ display: 'flex', gap: 14, fontSize: 12, marginBottom: 8, padding: 8, background: '#f8f8f6', borderRadius: 6 }}>
+              <span>Units in table: <b>{matrixUnits.toLocaleString()}</b></span>
+              <span>Printed total: <input value={session.printedTotal ?? ''} onChange={e => patch(() => ({ printedTotal: e.target.value === '' ? null : Number(e.target.value) }))} style={{ ...inp, width: 70, padding: '2px 6px' }} /></span>
+              {session.printedTotal != null && <b style={{ color: Number(session.printedTotal) === matrixUnits ? '#1d6b35' : '#A32D2D' }}>
+                {Number(session.printedTotal) === matrixUnits ? '✓ matches' : `✗ off by ${(matrixUnits - Number(session.printedTotal)).toLocaleString()}`}</b>}
+            </div>
+            <div style={{ maxHeight: 520, overflow: 'auto' }}>
+              <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+                <thead><tr style={{ color: MUTED, fontSize: 10, textAlign: 'left' }}><th>UNIT TYPE</th><th>QTY</th><th>AMEN.</th><th></th><th></th></tr></thead>
+                <tbody>
+                  {session.matrix.map(m => (
+                    <tr key={m.id} style={{ borderTop: `0.5px solid ${BORDER}` }}>
+                      <td><input value={m.name} onChange={e => setMatrixRow(m.id, { name: e.target.value })} style={{ ...inp, width: '100%', padding: '3px 6px' }} /></td>
+                      <td><input type="number" value={m.qty} onChange={e => setMatrixRow(m.id, { qty: Number(e.target.value), status: 'manual' })} style={{ ...inp, width: 64, padding: '3px 6px' }} /></td>
+                      <td style={{ textAlign: 'center' }}><input type="checkbox" checked={!!m.is_amenity} onChange={e => setMatrixRow(m.id, { is_amenity: e.target.checked })} /></td>
+                      <td>{m.status && <Badge status={m.status} />}{m.status === 'review' && m.alt_qty != null && <span style={{ fontSize: 10, color: '#A32D2D' }}> other read: {m.alt_qty}</span>}</td>
+                      <td><span style={{ cursor: 'pointer', color: '#bbb' }} onClick={() => patch(s => ({ matrix: s.matrix.filter(x => x.id !== m.id) }))}>✕</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {(session.matrixLog || []).length > 0 && <div style={{ fontSize: 10.5, color: MUTED, marginTop: 8 }}>
+              {session.matrixLog.map((l, i) => <div key={i}>Read p.{l.page} as {l.kind}: {l.types} types, {l.units} units{l.printed_total ? ` (printed total ${l.printed_total})` : ''}</div>)}
+            </div>}
+            {session.matrix.length > 0 && <button style={{ ...btn(true), marginTop: 12 }} onClick={() => setStep(3)}>Next: elevations →</button>}
+          </div>
+        </div>
+      )}
+
+      {/* ── 4. ELEVATIONS ── */}
+      {step === 3 && (
+        <div style={{ display: 'grid', gridTemplateColumns: '170px minmax(0,1fr) 400px', gap: 12 }}>
+          {/* page list */}
+          <div style={{ ...card, padding: 10, maxHeight: 760, overflow: 'auto' }}>
+            <div style={{ ...lbl }}>Elevation pages</div>
+            {elevPages.map(p => {
+              const n = session.elevations.filter(e => e.page === p.n).length
+              return <div key={p.n} onClick={() => setElevPage(p.n)} style={{ padding: '6px 8px', borderRadius: 6, fontSize: 12, cursor: 'pointer', marginBottom: 2,
+                background: elevPage === p.n ? '#f0eefb' : 'transparent', fontWeight: elevPage === p.n ? 600 : 400 }}>
+                p.{p.n} {p.sheet || ''} <span style={{ color: n ? PURPLE : '#ccc' }}>· {n}</span>
+                {p.unit_types?.length ? <div style={{ fontSize: 10, color: MUTED }}>{p.unit_types.join(', ')}</div> : null}
+              </div>
+            })}
+            {otherPlanPages.length > 0 && <div style={{ ...lbl, marginTop: 10 }}>Unit plans</div>}
+            {otherPlanPages.map(p => <div key={p.n} onClick={() => setElevPage(p.n)} style={{ padding: '4px 8px', fontSize: 11.5, cursor: 'pointer', color: '#555', background: elevPage === p.n ? '#f0eefb' : 'transparent' }}>p.{p.n} {p.sheet || ''}</div>)}
+            <div style={{ ...lbl, marginTop: 10 }}>Go to page</div>
+            <input type="number" min={1} max={fileInfo?.pages || 1} onKeyDown={e => { if (e.key === 'Enter') setElevPage(Number(e.target.value)) }} placeholder="#" style={{ ...inp, width: '100%' }} />
+          </div>
+
+          {/* viewer */}
+          <div style={card}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{elevPage ? `Page ${elevPage} ${session.pages[elevPage]?.sheet || ''}` : 'Pick a page'}</div>
+              <span style={{ fontSize: 11.5, color: MUTED }}>{session.elevations.length} boxes · {counts.unread.length} unread · {session.elevations.filter(e => e.confirmed).length} confirmed</span>
+              <button style={btn(true, !counts.unread.length || !!busy)} disabled={!counts.unread.length || !!busy} onClick={readAllUnread}>Read all unread ({counts.unread.length})</button>
+            </div>
+            {pdfReady && elevPage
+              ? <PageViewer key={'e' + pdfVer} pdf={pdfRef.current} pageNum={elevPage} height={700}
+                  boxes={session.elevations.filter(e => e.page === elevPage).map(e => ({ id: e.id, rect: e.rect, label: e.label || 'new', color: e.confirmed ? '#1d6b35' : e.items?.length ? PURPLE : '#d97706' }))}
+                  selectedId={selId} onSelect={setSelId} onDraw={addElevation} />
+              : <div style={{ fontSize: 12, color: MUTED }}>{pdfReady ? 'Pick an elevation page on the left.' : 'Open the plan PDF in Setup.'}</div>}
+          </div>
+
+          {/* editor */}
+          <div style={{ ...card, maxHeight: 760, overflow: 'auto' }}>
+            {!sel && <div style={{ fontSize: 12, color: MUTED, lineHeight: 1.6 }}>
+              Draw a box around ONE elevation on the page (kitchen, vanity, laundry, amenity run). Include the elevation title and dimension strings.<br /><br />
+              Each box is read 2× by the AI. If the reads disagree, a 3rd read breaks the tie, and lines it still can't settle are marked <Badge status="review" />.<br /><br />
+              Green box = confirmed · purple = read · orange = not read yet.
+            </div>}
+            {sel && (
+              <div>
+                {previews[sel.id] && <img src={previews[sel.id]} alt="crop" style={{ width: '100%', border: `0.5px solid ${BORDER}`, borderRadius: 6, marginBottom: 8 }} />}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: 6, marginBottom: 8 }}>
+                  <div><label style={lbl}>Label</label><input value={sel.label} onChange={e => updateElev(sel.id, () => ({ label: e.target.value }))} placeholder="Unit A1 Kitchen" style={{ ...inp, width: '100%' }} /></div>
+                  <div><label style={lbl}>Room</label><select value={sel.room} onChange={e => updateElev(sel.id, () => ({ room: e.target.value }))} style={{ ...inp, width: '100%' }}>{ROOMS.map(r => <option key={r}>{r}</option>)}</select></div>
+                </div>
+                <label style={lbl}>Applies to unit types</label>
+                {!matrixNames.length && <div style={{ fontSize: 11, color: '#A32D2D', marginBottom: 6 }}>Read the matrix first (step 3).</div>}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 10, maxHeight: 110, overflow: 'auto' }}>
+                  {session.matrix.map(m => {
+                    const on = (sel.applies_to || []).some(a => normName(a) === normName(m.name))
+                    return <span key={m.id} onClick={() => updateElev(sel.id, e => ({ applies_to: on ? e.applies_to.filter(a => normName(a) !== normName(m.name)) : [...(e.applies_to || []), m.name] }))}
+                      style={{ fontSize: 11, padding: '3px 8px', borderRadius: 12, cursor: 'pointer', border: `1px solid ${on ? PURPLE : '#ddd'}`, background: on ? PURPLE : '#fff', color: on ? '#fff' : '#444' }}>
+                      {m.name} ({m.qty})</span>
+                  })}
+                </div>
+                <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
+                  <button style={btn(true, sel.reading)} disabled={sel.reading} onClick={() => readElevation(sel)}>{sel.reading ? 'Reading…' : sel.items?.length ? 'Re-read with AI' : 'Read with AI'}</button>
+                  <button style={btn(false)} onClick={() => updateElev(sel.id, e => ({ items: [...(e.items || []), { id: uid(), sku: '', qty: 1, desc: '', category: 'cabinet', status: 'manual' }] }))}>+ Line</button>
+                  <button style={{ ...btn(false), color: '#A32D2D' }} onClick={() => { if (window.confirm('Delete this elevation box?')) { patch(s => ({ elevations: s.elevations.filter(e => e.id !== sel.id) })); setSelId(null) } }}>Delete box</button>
+                </div>
+                {sel.error && <div style={{ fontSize: 11.5, color: '#A32D2D', marginBottom: 8 }}>{sel.error}</div>}
+                {sel.reads_used > 0 && <div style={{ fontSize: 11, color: sel.unanimous ? '#1d6b35' : '#8a5a00', marginBottom: 6 }}>
+                  {sel.unanimous ? `✓ ${sel.reads_used} reads agreed on every line` : `${sel.reads_used} reads — check the highlighted lines`}</div>}
+                {(sel.items || []).length > 0 && (
+                  <table style={{ width: '100%', fontSize: 11.5, borderCollapse: 'collapse', marginBottom: 8 }}>
+                    <thead><tr style={{ color: MUTED, fontSize: 9.5, textAlign: 'left' }}><th>SKU</th><th>QTY</th><th>TYPE</th><th>READS</th><th></th></tr></thead>
+                    <tbody>
+                      {sel.items.map(it => (
+                        <tr key={it.id} style={{ borderTop: `0.5px solid ${BORDER}`, background: it.status === 'review' ? '#fdf2f2' : 'transparent' }}>
+                          <td><input value={it.sku} onChange={e => setItem(sel.id, it.id, { sku: e.target.value.toUpperCase() })} style={{ ...inp, width: 110, padding: '2px 5px', fontFamily: 'monospace' }} title={it.desc} /></td>
+                          <td><input type="number" min={0} value={it.qty} onChange={e => setItem(sel.id, it.id, { qty: Number(e.target.value) })} style={{ ...inp, width: 46, padding: '2px 5px' }} /></td>
+                          <td><select value={isCabinetItem(it) ? 'cabinet' : (it.category === 'trim' ? 'trim' : 'filler')} onChange={e => setItem(sel.id, it.id, { category: e.target.value })} style={{ ...inp, padding: '2px 3px', fontSize: 10.5 }}>
+                            <option value="cabinet">cab</option><option value="filler">filler</option><option value="trim">trim</option></select></td>
+                          <td><Badge status={it.status} />{it.reads && it.status !== 'agreed' ? <span style={{ fontSize: 9.5, color: MUTED }}> {it.reads.join('/')}</span> : null}</td>
+                          <td><span style={{ cursor: 'pointer', color: '#bbb' }} onClick={() => updateElev(sel.id, e => ({ items: e.items.filter(x => x.id !== it.id), confirmed: false }))}>✕</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+                {(sel.items || []).length > 0 && <div style={{ fontSize: 12, marginBottom: 8 }}>Cabinets on this elevation: <b>{elevationTotals(sel).cabinets}</b> · fillers/trim: {elevationTotals(sel).other}</div>}
+                {sel.edge_returns?.length > 0 && <div style={{ fontSize: 10.5, color: MUTED }}>Side-view returns not counted here: {sel.edge_returns.join(', ')}</div>}
+                {sel.appliances?.length > 0 && <div style={{ fontSize: 10.5, color: MUTED }}>Appliances seen: {sel.appliances.join(', ')}</div>}
+                {sel.notes && <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4 }}>AI notes: {sel.notes}</div>}
+                {(sel.items || []).length > 0 && (
+                  <button style={{ ...btn(!sel.confirmed), marginTop: 10, width: '100%', background: sel.confirmed ? '#e8f5ec' : PURPLE, color: sel.confirmed ? '#1d6b35' : '#fff' }}
+                    onClick={() => updateElev(sel.id, e => ({ confirmed: !e.confirmed, items: e.confirmed ? e.items : e.items.map(i => i.status === 'review' ? { ...i, status: 'manual' } : i) }))}>
+                    {sel.confirmed ? '✓ Confirmed (click to un-confirm)' : 'Confirm this elevation'}
+                  </button>
+                )}
+              </div>
+            )}
+            {session.elevations.length > 0 && (
+              <div style={{ marginTop: 14, borderTop: `0.5px solid ${BORDER}`, paddingTop: 8 }}>
+                <div style={lbl}>All elevations</div>
+                {session.elevations.map(e => (
+                  <div key={e.id} onClick={() => { setSelId(e.id); setElevPage(e.page) }} style={{ fontSize: 11.5, padding: '3px 4px', cursor: 'pointer', display: 'flex', gap: 6, background: e.id === selId ? '#f0eefb' : 'transparent' }}>
+                    <span style={{ color: e.confirmed ? '#1d6b35' : e.items?.length ? PURPLE : '#d97706' }}>●</span>
+                    <span style={{ flex: 1 }}>{e.label || '(unlabeled)'} <span style={{ color: MUTED }}>p.{e.page}</span></span>
+                    <span style={{ color: MUTED }}>{(e.applies_to || []).length ? e.applies_to.join(', ') : 'unassigned'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── 5. COUNT ── */}
+      {step === 4 && (
+        <div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: 14 }}>
+            {[['Total cabinets', counts.grandCabs.toLocaleString()], ['Units', counts.grandUnits.toLocaleString() + (session.printedTotal ? ` / ${session.printedTotal} printed` : '')], ['Unit types', counts.rows.length], ['Elevations', `${session.elevations.length} (${session.elevations.filter(e => e.confirmed).length} confirmed)`]].map(([k, v]) => (
+              <div key={k} style={{ ...card, marginBottom: 0 }}><div style={lbl}>{k}</div><div style={{ fontSize: 20, fontWeight: 600 }}>{v}</div></div>
+            ))}
+          </div>
+          {(counts.typesWithoutElevations.length > 0 || counts.unassigned.length > 0 || counts.unread.length > 0 || counts.reviewLines > 0 || counts.orphanTargets.length > 0) && (
+            <div style={{ ...card, background: '#fffbeb', borderColor: '#fcd34d', fontSize: 12, lineHeight: 1.7 }}>
+              <b>Before this count is trustworthy:</b>
+              {counts.typesWithoutElevations.length > 0 && <div>• {counts.typesWithoutElevations.length} unit types have no elevations: {counts.typesWithoutElevations.join(', ')}</div>}
+              {counts.unassigned.length > 0 && <div>• {counts.unassigned.length} elevations aren't assigned to a unit type: {counts.unassigned.map(e => e.label || `p.${e.page}`).join(', ')}</div>}
+              {counts.orphanTargets.length > 0 && <div>• Elevations point to names not in the matrix: {counts.orphanTargets.join(', ')}</div>}
+              {counts.unread.length > 0 && <div>• {counts.unread.length} boxes not read yet</div>}
+              {counts.reviewLines > 0 && <div>• {counts.reviewLines} lines still flagged REVIEW</div>}
+              {counts.unconfirmed.length > 0 && <div>• {counts.unconfirmed.length} elevations not confirmed</div>}
+            </div>
+          )}
+          <div style={card}>
+            <div style={{ display: 'flex', alignItems: 'center', marginBottom: 10, gap: 8 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>Cabinets by unit type</div>
+              <button style={btn(false)} onClick={downloadCsv}>⬇ CSV</button>
+              <button style={btn(true, !jobId || !!busy)} disabled={!jobId || !!busy} onClick={saveToJob}>Save to Job cabinet list</button>
+            </div>
+            <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+              <thead><tr style={{ color: MUTED, fontSize: 10, textAlign: 'left' }}><th>UNIT TYPE</th><th>UNITS</th><th>ELEVATIONS</th><th style={{ textAlign: 'right' }}>CABS / UNIT</th><th style={{ textAlign: 'right' }}>FILLERS / UNIT</th><th style={{ textAlign: 'right' }}>TOTAL CABS</th></tr></thead>
+              <tbody>
+                {counts.rows.map(r => (
+                  <tr key={r.name} style={{ borderTop: `0.5px solid ${BORDER}`, color: r.elevations.length ? '#222' : '#A32D2D' }}>
+                    <td style={{ padding: '5px 0' }}>{r.name}{r.is_amenity ? ' (amenity)' : ''}</td>
+                    <td>{r.qty}</td>
+                    <td style={{ fontSize: 11, color: MUTED }}>{r.elevations.map(e => e.label || 'unlabeled').join(', ') || 'none'}</td>
+                    <td style={{ textAlign: 'right' }}>{r.cabsPerUnit}</td>
+                    <td style={{ textAlign: 'right' }}>{r.fillersPerUnit}</td>
+                    <td style={{ textAlign: 'right', fontWeight: 600 }}>{r.totalCabs.toLocaleString()}</td>
+                  </tr>
+                ))}
+                <tr style={{ borderTop: '1.5px solid #333', fontWeight: 700 }}><td>TOTAL</td><td>{counts.grandUnits}</td><td></td><td></td><td></td><td style={{ textAlign: 'right' }}>{counts.grandCabs.toLocaleString()}</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style={card}>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Project SKU roll-up ({counts.skuRollup.length} SKUs) — what goes out for pricing</div>
+            <div style={{ columns: 3, fontSize: 11.5, fontFamily: 'monospace' }}>
+              {counts.skuRollup.map(s => <div key={s.sku} style={{ breakInside: 'avoid', color: s.category === 'cabinet' ? '#222' : MUTED }}>{String(s.qty).padStart(5, ' ')}  {s.sku}</div>)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 6. SUBMITTALS ── */}
+      {step === 5 && (
+        <div style={{ ...card, maxWidth: 640 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Cabinet elevation submittal PDF</div>
+          <div style={{ fontSize: 12, color: MUTED, marginBottom: 14, lineHeight: 1.5 }}>
+            One page per elevation: the architect&apos;s elevation cut from the plan set, with that elevation&apos;s cabinet schedule and the unit types (and counts) it applies to. A cover page lists every unit type and the elevation index.
+          </div>
+          <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 12, marginBottom: 14 }}>
+            <label>Page size&nbsp;
+              <select value={subOpts.size} onChange={e => setSubOpts(o => ({ ...o, size: e.target.value }))} style={inp}>
+                <option value="tabloid">Tabloid 11×17</option><option value="letter">Letter 8.5×11</option>
+              </select></label>
+            <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.cover} onChange={e => setSubOpts(o => ({ ...o, cover: e.target.checked }))} /> Cover + index</label>
+            <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.onlyConfirmed} onChange={e => setSubOpts(o => ({ ...o, onlyConfirmed: e.target.checked }))} /> Confirmed elevations only</label>
+          </div>
+          <div style={{ fontSize: 12, marginBottom: 12 }}>
+            {session.elevations.filter(e => e.items?.length && (!subOpts.onlyConfirmed || e.confirmed)).length} elevations will print.
+            {counts.unconfirmed.length > 0 && !subOpts.onlyConfirmed && <span style={{ color: '#A32D2D' }}> Unconfirmed pages are stamped DRAFT.</span>}
+          </div>
+          <button style={btn(true, !pdfReady || !!busy)} disabled={!pdfReady || !!busy} onClick={makeSubmittal}>⬇ Build submittal PDF</button>
+          {!pdfReady && <div style={{ fontSize: 11, color: '#A32D2D', marginTop: 8 }}>Re-open the plan PDF in Setup — the elevation images are cut from it.</div>}
+        </div>
+      )}
+    </div>
+  )
+}

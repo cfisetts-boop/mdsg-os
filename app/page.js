@@ -3520,7 +3520,9 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                     {rows.map(r => (
                       <React.Fragment key={r.j.id}>
                         <div onClick={()=>{ setSelectedJob(r.j); setView('job-detail') }} style={{ fontWeight:600, cursor:'pointer', color:'#1B5EA6' }}>{r.j.name}{r.j.lead_source ? <span style={{ fontSize:9, color:'#8B6914', fontWeight:700, marginLeft:6 }}>🤝 {r.j.lead_source}</span> : ''}</div>
-                        <div>{fmt(r.contract)}</div>
+                        <div>{fmt(r.contract)}{r.billed > r.contract + r.coA + 0.5 && (
+                          <span title="Billed more than the recorded contract — the contract number is stale. Open the job and put the real contract value in the Pricing Summary (Bid to GC + countertop Sell to GC)." style={{ marginLeft:6, fontSize:9, fontWeight:700, color:'#fff', background:'#A32D2D', borderRadius:8, padding:'1px 6px', cursor:'help' }}>⚠ STALE</span>
+                        )}</div>
                         <div style={{ color: r.coA > 0 ? '#2D7A3A' : '#bbb' }}>{r.coA !== 0 ? fmt(r.coA) : '—'}</div>
                         <div>{fmt(r.billed)}</div>
                         <div style={{ color:'#2D7A3A' }}>{fmt(r.paid)}</div>
