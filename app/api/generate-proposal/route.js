@@ -18,7 +18,7 @@ export async function POST(request) {
       process.env.SUPABASE_SERVICE_ROLE_KEY
     )
 
-    const { jobId, sender = 'Cole', notes, markupMultiplier, marginPct, grossCostOverride, salesTaxPct, bidSections = {}, freightPassThrough = null, mfrTaxPassThrough = null, applyDealerDiscount = true, hwPieces = 0, hwRate = 4.00, hideUnitPricing = false, totalOnly = false, brandAs = 'mdsg', dealerDiscountPct = null, literaturePaths = [], priceLeedo = null, priceRta = null, costLeedo = null, sellLeedo = null, costRta = null, sellRta = null, installLeedo = null, installRta = null, master = null, preview = false, breakoutInstall = false, includeRta = true, pricingSummary = null, propNum = '', additionalLineItems = [], textOverrides = null, linesOnly = false } = await request.json()
+    const { jobId, sender = 'Cole', notes, markupMultiplier, marginPct, grossCostOverride, salesTaxPct, bidSections = {}, freightPassThrough = null, mfrTaxPassThrough = null, applyDealerDiscount = true, hwPieces = 0, hwRate = 4.00, hideUnitPricing = false, totalOnly = false, brandAs = 'mdsg', dealerDiscountPct = null, literaturePaths = [], priceLeedo = null, priceRta = null, costLeedo = null, sellLeedo = null, costRta = null, sellRta = null, installLeedo = null, installRta = null, master = null, preview = false, breakoutInstall = false, includeRta = true, pricingSummary = null, propNum = '', additionalLineItems = [], textOverrides = null, linesOnly = false, gridOnly = false, gridRows = null, gridTotal = null } = await request.json()
 
     const DEFAULT_SECTIONS = {
       includedInBid: 'Sales Tax  |  Delivery to Job Site',
@@ -268,11 +268,27 @@ export async function POST(request) {
     const __tx = (t) => { const k = String(t ?? ''); if (!k.trim()) return t; __LINES.add(k)
       return Object.prototype.hasOwnProperty.call(__map, k) ? __map[k] : t }
     const __txt0 = txt
-    txt = (t, x, y, o = {}) => __txt0(__tx(t), x, y, o)
-    const ctr = (t, x, w, y, o = {}) => { t = __tx(t); const f = o.boldIt?boldIt:(o.bold?bold:regular)
+    // grid capture: record every body line as an op so the UI can edit the document like a spreadsheet
+    const __OPS = []
+    let __REC = false, __PG = 0
+    const __rec = (t, y2, o, a, x2) => { const s2 = String(t ?? ''); if (__REC && s2.trim()) __OPS.push({ t: s2, y: Math.round(y2), a, b: !!(o.bold || o.boldIt), s: o.size || 7.5, x: Math.round(x2), pg: __PG }) }
+    txt = (t, x, y, o = {}) => { const tv = __tx(t); __rec(tv, y, o, 'l', x); __txt0(tv, x, y, o) }
+    const ctr = (t, x, w, y, o = {}) => { t = __tx(t); __rec(t, y, o, 'c', x); const f = o.boldIt?boldIt:(o.bold?bold:regular)
       const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, x + (w - tw)/2, y, o) }
-    const rgt = (t, rx, y, o = {}) => { t = __tx(t); const f = o.boldIt?boldIt:(o.bold?bold:regular)
+    const rgt = (t, rx, y, o = {}) => { t = __tx(t); __rec(t, y, o, 'r', rx); const f = o.boldIt?boldIt:(o.bold?bold:regular)
       const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, rx - tw - 4, y, o) }
+    const __gridRowsOut = () => { const rows = []; let prev = null
+      for (const op of __OPS) {
+        if (!prev || op.pg !== prev.pg || Math.abs(op.y - prev.y) > 1) rows.push({ ops: [op] })
+        else rows[rows.length - 1].ops.push(op)
+        prev = op }
+      return rows.map(r => { const os2 = r.ops.slice().sort((a2, b2) => a2.x - b2.x)
+        const band = os2.some(o2 => (o2.a === 'c' && o2.x <= ML + 2) || (o2.a === 'l' && o2.b && o2.s >= 7.5 && o2.x <= ML + 2))
+        let rightOp = null
+        for (const o2 of os2) if (o2.a === 'r' && (!rightOp || o2.x > rightOp.x)) rightOp = o2
+        const l = os2.filter(o2 => o2 !== rightOp).map(o2 => o2.t).join('  ')
+        return { l, r: rightOp ? rightOp.t : '', s: band ? 'band' : (os2[0] && os2[0].b ? 'bold' : 'text') } })
+    }
     const fitCell = (t, maxW, size = 6.5, useBold = false) => {
       if (t == null) return ''
       let s = String(t)
@@ -298,6 +314,9 @@ export async function POST(request) {
     const ensure = (h) => { if (y - h < 46) {
       finalizeFrame()
       page = pdfDoc.addPage(PageSizes.Letter); ({ txt, box, line2 } = mk())
+      __PG += 1
+      const __t2 = txt
+      txt = (t2, x2, y2, o2 = {}) => { const tv2 = __tx(t2); __rec(tv2, y2, o2, 'l', x2); __t2(tv2, x2, y2, o2) }
       frameTop = 764; y = 760
       box(ML, y - 14, W, 14, sage, 1)
       ctr((isGW ? 'GREENWORKS RENOVATIONS, LLC' : 'MANUFACTURER DIRECT SALES GROUP, LLC') + '  —  CABINET PROPOSAL (cont.)', ML, W, y - 10, { bold:true, size:8 })
@@ -359,6 +378,32 @@ export async function POST(request) {
     rrow('EMAIL:', job.gc_email || '', hTop - 66 - pOff, { color: blue })
     box(R1, hBot, R1W, hTop - 66 - pOff - hBot)
     y = hBot
+    const half = W - 170
+    __REC = true
+    if (Array.isArray(gridRows) && gridRows.length) {
+      // GRID MODE — the edited row list is the document; render it top-down and paginate
+      const PRW2 = 84
+      for (const gr of gridRows) {
+        const lt = String(gr.l || ''), rt = String(gr.r || ''), st = gr.s || 'text'
+        if (!lt && !rt) { ensure(8); y -= 8; continue }
+        if (st === 'band') {
+          ensure(14); box(ML, y - 12, W, 12, sage)
+          txt(lt, ML + 2, y - 9, { bold:true, size:7.5 })
+          if (rt) rgt(rt, MR, y - 9, { bold:true, size:7 })
+          y -= 12
+        } else {
+          const wls = wrapT(lt, 7, W - (rt ? PRW2 : 0) - 14, st === 'bold')
+          for (let wi = 0; wi < wls.length; wi++) {
+            ensure(11)
+            box(ML, y - 11, rt ? W - PRW2 : W, 11)
+            if (rt) box(MR - PRW2, y - 11, PRW2, 11)
+            txt(wls[wi], ML + 4, y - 8, { bold: st === 'bold', size:7 })
+            if (rt && wi === 0) rgt(rt, MR, y - 8, { bold:true, size:7 })
+            y -= 11
+          }
+        }
+      }
+    } else {
 
     // ═ DESCRIPTION + CABINET LINE bands ═
     box(ML, y - 12, W, 12); ctr('DESCRIPTION', ML, W, y - 9, { bold:true, size:7.5 }); y -= 12
@@ -551,6 +596,10 @@ export async function POST(request) {
     for (const nl of nLines) { txt(nl, ML + 40, ny, { bold:true, size:6.8 }); ny -= 9 }
     y -= nH
 
+    }
+    __REC = false
+    if (gridOnly) return Response.json({ rows: __gridRowsOut() })
+
     // ═ Thank-you + signature ═
     ensure(50)
     const tyLines = String(SEC.thankYou).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 6)
@@ -595,7 +644,7 @@ export async function POST(request) {
       job_id: jobId,
       proposal_number: proposalNum,
       status: 'Draft',
-      total_amount: totalBid,
+      total_amount: Array.isArray(gridRows) && gridRows.length && Number(gridTotal) > 0 ? Number(gridTotal) : totalBid,
       valid_until: validUntil.toISOString().split('T')[0],
       sent_from: senderInfo.email,
     }).maybeSingle()

@@ -26,7 +26,7 @@ export async function POST(request) {
     const {
       jobId, totals = {}, propConfig = {}, sender = 'Cole', bidSections = {},
       marginPct = 20, grossCostOverride = 0, notes = '', brandAs = 'mdsg', totalOnly = false, wastePct = 10,
-      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '', ctPricingSummary = null, additionalLineItems = [], textOverrides = null, linesOnly = false,
+      ctLocalMaterial = null, ctLocalInstall = null, ctImportMaterial = null, ctImportInstall = null, ctLocalSell = null, ctImportSell = null, ctMaterialSpec = null, ctColor = null, ctAmenities = null, ctMaster = null, preview = false, propNum = '', ctPricingSummary = null, additionalLineItems = [], textOverrides = null, linesOnly = false, gridOnly = false, gridRows = null, gridTotal = null,
     } = await request.json()
 
     let job = null
@@ -94,7 +94,7 @@ export async function POST(request) {
     const ctPsBid = Number(ctPricingSummary?.bid) || 0
     const ctPsCost = Number(ctPricingSummary?.cost) || 0
     const ctPsMode = !ctMasterMode && !manualMode && ctPsBid > 0
-    if (!manualMode && !sell && !ctMasterMode && !ctPsMode) return Response.json({ error: 'No countertop pricing — fill in the worksheet or the pricing summary first' }, { status: 422 })
+    if (!manualMode && !sell && !ctMasterMode && !ctPsMode && !(Array.isArray(gridRows) && gridRows.length)) return Response.json({ error: 'No countertop pricing — fill in the worksheet or the pricing summary first' }, { status: 422 })
     // Typed lines are COST → marked up by margin; a typed SELL total overrides
     // and the displayed lines scale proportionally to sum to it.
     // Manual CT lines print EXACTLY AS TYPED — no markup, no scaling (team decision 10/7)
@@ -142,11 +142,33 @@ export async function POST(request) {
     const __txt0 = (t, x, y, o = {}) => { if (t == null || t === '') return
       const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
       page.drawText(String(t), { x, y, size:o.size||7.5, font:f, color:o.color||black, maxWidth:o.maxWidth }) }
-    const txt = (t, x, y, o = {}) => __txt0(__tx(t), x, y, o)
-    const ctr = (t, x, w, y, o = {}) => { t = __tx(t); const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
+    const __OPS = []
+    let __REC = false
+    const __rec = (t, y2, o, a, x2) => { const s2 = String(t ?? ''); if (__REC && s2.trim()) __OPS.push({ t: s2, y: Math.round(y2), a, b: !!(o.bold || o.boldIt), s: o.size || 7.5, x: Math.round(x2) }) }
+    const txt = (t, x, y, o = {}) => { const tv = __tx(t); __rec(tv, y, o, 'l', x); __txt0(tv, x, y, o) }
+    const ctr = (t, x, w, y, o = {}) => { t = __tx(t); __rec(t, y, o, 'c', x); const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
       const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, x + (w - tw)/2, y, o) }
-    const rgt = (t, rx, y, o = {}) => { t = __tx(t); const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
+    const rgt = (t, rx, y, o = {}) => { t = __tx(t); __rec(t, y, o, 'r', rx); const f = o.boldIt ? boldIt : (o.bold ? bold : regular)
       const tw = f.widthOfTextAtSize(String(t), o.size||7.5); __txt0(t, rx - tw - 4, y, o) }
+    const __gridRowsOut = () => { const rows2 = []; let prev = null
+      for (const op of __OPS) {
+        if (!prev || Math.abs(op.y - prev.y) > 1) rows2.push({ ops: [op] })
+        else rows2[rows2.length - 1].ops.push(op)
+        prev = op }
+      return rows2.map(r => { const os2 = r.ops.slice().sort((a2, b2) => a2.x - b2.x)
+        const band = os2.some(o2 => (o2.a === 'c' && o2.x <= ML + 2) || (o2.a === 'l' && o2.b && o2.s >= 7.5 && o2.x <= ML + 2))
+        let rightOp = null
+        for (const o2 of os2) if (o2.a === 'r' && (!rightOp || o2.x > rightOp.x)) rightOp = o2
+        const l = os2.filter(o2 => o2 !== rightOp).map(o2 => o2.t).join('  ')
+        return { l, r: rightOp ? rightOp.t : '', s: band ? 'band' : (os2[0] && os2[0].b ? 'bold' : 'text') } })
+    }
+    const __wrapG = (t, size, max, isBold) => { const f = isBold ? bold : regular
+      const words = String(t).split(' '); const lines2 = []; let cur = ''
+      for (const w2 of words) { const cand = cur ? cur + ' ' + w2 : w2
+        if (f.widthOfTextAtSize(cand, size) <= max) cur = cand
+        else { if (cur) lines2.push(cur); cur = w2 } }
+      if (cur) lines2.push(cur)
+      return lines2.length ? lines2 : [''] }
     const fitCell = (t, maxW, size = 6.5, useBold = false) => {
       if (t == null) return ''
       let s = String(t)
@@ -220,6 +242,32 @@ export async function POST(request) {
     rrow('EMAIL:', job?.gc_email || '', hTop - 66 - pOff, { color: blue })
     box(R1, hBot, R1W, hTop - 66 - pOff - hBot)
     y = hBot
+    const half = W - 170
+    __REC = true
+    if (Array.isArray(gridRows) && gridRows.length) {
+      const PRW2 = 84
+      let __cut = false
+      for (const gr of gridRows) {
+        if (y < 150) { if (!__cut) { box(ML, y - 11, W, 11); txt('… MORE ROWS THAN FIT — countertop proposals are one page; remove rows in the grid', ML + 4, y - 8, { bold:true, size:7 }); y -= 11; __cut = true } continue }
+        const lt = String(gr.l || ''), rt = String(gr.r || ''), st = gr.s || 'text'
+        if (!lt && !rt) { y -= 8; continue }
+        if (st === 'band') {
+          box(ML, y - 12, W, 12, sage)
+          txt(lt, ML + 2, y - 9, { bold:true, size:7.5 })
+          if (rt) rgt(rt, MR, y - 9, { bold:true, size:7 })
+          y -= 12
+        } else {
+          const wls = __wrapG(lt, 7, W - (rt ? PRW2 : 0) - 14, st === 'bold')
+          for (let wi = 0; wi < wls.length; wi++) {
+            box(ML, y - 11, rt ? W - PRW2 : W, 11)
+            if (rt) box(MR - PRW2, y - 11, PRW2, 11)
+            txt(wls[wi], ML + 4, y - 8, { bold: st === 'bold', size:7 })
+            if (rt && wi === 0) rgt(rt, MR, y - 8, { bold:true, size:7 })
+            y -= 11
+          }
+        }
+      }
+    } else {
 
     // ═ DESCRIPTION band ═
     box(ML, y - 12, W, 12)
@@ -377,6 +425,10 @@ export async function POST(request) {
     let ny2 = y - 11
     for (const nl of nLines) { txt(nl, ML + 40, ny2, { bold:true, size:7 }); ny2 -= 9 }
     y -= nH
+
+    }
+    __REC = false
+    if (gridOnly) return Response.json({ rows: __gridRowsOut() })
 
     // ═ Thank-you + signature cell ═
     const tyLines = String(SEC.thankYou).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 5)

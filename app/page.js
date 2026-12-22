@@ -286,6 +286,9 @@ export default function Home() {
   const [previewFilter,   setPreviewFilter]   = useState('')
   const [fcHorizon,       setFcHorizon]       = useState('8w')
   const [cabTextOverrides, setCabTextOverrides] = useState({})
+  const [cabGrid, setCabGrid] = useState(null)        // Excel-style proposal grid — once set, the PDF prints from it
+  const [ctGrid, setCtGrid] = useState(null)
+  const [gridKind, setGridKind] = useState(null)      // 'cab' | 'ct' — grid editor open
   const [ctTextOverrides,  setCtTextOverrides]  = useState({})
   const [breakoutInstall, setBreakoutInstall] = useState(false)
   const [includeRta,      setIncludeRta]      = useState(true)
@@ -618,7 +621,7 @@ export default function Home() {
     proposalSender, proposalNotes, proposalMargin, proposalGross, proposalFreight, proposalMfrTax,
     proposalSalesTax, applyDiscount, discountPct, hwPieces, hwRate, hideUnitPricing, totalOnly, brandAs,
     priceLeedo, sellLeedo, priceRta, sellRta, installLeedo, installRta, litSelected, bidSections,
-    ctSender, ctWastePct, ctMargin, ctNotes, ctGross, ctLocalInstall, ctImportMat, ctImportInstall, cabPropNum, ctPropNum, additionalLineItems, ctAltItems, ctBidSections, cabTextOverrides, ctTextOverrides,
+    ctSender, ctWastePct, ctMargin, ctNotes, ctGross, ctLocalInstall, ctImportMat, ctImportInstall, cabPropNum, ctPropNum, additionalLineItems, ctAltItems, ctBidSections, cabTextOverrides, ctTextOverrides, cabGrid, ctGrid,
     ctMaterialSpec, ctColorSpec, ctAmenities, masterCost, masterTab, breakoutInstall, includeRta, ctMaster, ctTab,
   })
   function applyDraft(d) {
@@ -630,7 +633,7 @@ export default function Home() {
       hwPieces: setHwPieces, hwRate: setHwRate, hideUnitPricing: setHideUnitPricing, totalOnly: setTotalOnly,
       brandAs: setBrandAs, priceLeedo: setPriceLeedo, sellLeedo: setSellLeedo, priceRta: setPriceRta,
       sellRta: setSellRta, installLeedo: setInstallLeedo, installRta: setInstallRta, litSelected: setLitSelected,
-      bidSections: setBidSections, ctSender: setCtSender, ctWastePct: setCtWastePct, ctMargin: setCtMargin, cabPropNum: setCabPropNum, ctPropNum: setCtPropNum, additionalLineItems: setAdditionalLineItems, ctAltItems: setCtAltItems, ctBidSections: setCtBidSections, cabTextOverrides: setCabTextOverrides, ctTextOverrides: setCtTextOverrides,
+      bidSections: setBidSections, ctSender: setCtSender, ctWastePct: setCtWastePct, ctMargin: setCtMargin, cabPropNum: setCabPropNum, ctPropNum: setCtPropNum, additionalLineItems: setAdditionalLineItems, ctAltItems: setCtAltItems, ctBidSections: setCtBidSections, cabTextOverrides: setCabTextOverrides, ctTextOverrides: setCtTextOverrides, cabGrid: setCabGrid, ctGrid: setCtGrid,
       ctNotes: setCtNotes, ctGross: setCtGross, ctLocalInstall: setCtLocalInstall, ctImportMat: setCtImportMat,
       ctImportInstall: setCtImportInstall, ctMaterialSpec: setCtMaterialSpec, ctColorSpec: setCtColorSpec,
       ctAmenities: setCtAmenities, masterCost: setMasterCost, masterTab: setMasterTab, breakoutInstall: setBreakoutInstall, includeRta: setIncludeRta, ctMaster: setCtMaster, ctTab: setCtTab,
@@ -652,6 +655,7 @@ export default function Home() {
     setMasterCost(INIT_MASTER(jobTax)); setMasterTab('leedo'); setBreakoutInstall(false); setIncludeRta(true); setCtMaster(INIT_CT(jobTax)); setCtTab('local')
     setProposalSalesTax(jobTax > 0 ? jobTax : 9.15)
     setCabTextOverrides({}); setCtTextOverrides({}); setPreviewLines([])
+    setCabGrid(null); setCtGrid(null); setGridKind(null)
   }
   // Autosave SOW + Post-Award edits while typing (debounced) — nothing is lost
   // if someone leaves the job mid-edit (team ask 10/28)
@@ -1174,7 +1178,7 @@ export default function Home() {
     await fetch('/api/job-files', { method: 'DELETE', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ jobId: selectedJob.id, path }) })
     setJobFiles(f => f.filter(x => x.path !== path))
   }
-  async function generateCtProposal(previewMode = false) {
+  async function generateCtProposal(previewMode = false, captureGrid = false) {
     if (!selectedJob) return
     if (!(Number(ctGross) > 0) && !(Number(ctImportMat) > 0) && !calcCtClient(ctMaster.local) && !calcCtClient(ctMaster.import)) return alert('Fill in the countertop worksheet first')
     setCtGenerating(true)
@@ -1212,6 +1216,14 @@ export default function Home() {
 const __ctPayload = { jobId: selectedJob.id, unitTypes: unitTypesPayload, totals: totalsPayload, wastePct: ctWastePct, propConfig, sender: ctSender, bidSections: ctBidSections, marginPct: Number(ctMargin), grossCostOverride: Number(ctGross) || 0, notes: ctNotes, hideUnitPricing, totalOnly, brandAs, ctLocalMaterial: Number(ctGross) || 0, ctLocalInstall: Number(ctLocalInstall) || 0, ctImportMaterial: Number(ctImportMat) || 0, ctImportInstall: Number(ctImportInstall) || 0, ctLocalSell: Number(ctLocalSell) || 0, ctImportSell: Number(ctImportSell) || 0, ctMaterialSpec, ctColor: ctColorSpec, ctAmenities, ctMaster, propNum: ctPropNum, additionalLineItems: ctAltItems, preview: !!previewMode }
       __ctPayload.textOverrides = ctTextOverrides
       __ctPayload.ctPricingSummary = { bid: Number(ctPs.bid) || 0, cost: (Number(ctPs.cost) || 0) + (Number(ctPs.freight) || 0) + (Number(ctPs.install) || 0) + (Number(ctPs.other) || 0) }
+      if (captureGrid) {
+        const rg = await fetch('/api/generate-countertop-proposal', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ ...__ctPayload, gridOnly: true, preview: true, gridRows: null }) })
+        const jg = await rg.json()
+        if (!rg.ok) throw new Error(jg.error || 'Failed')
+        setCtGrid(Array.isArray(jg.rows) ? jg.rows : [])
+        setGridKind('ct'); setCtGenerating(false); return
+      }
+      if (Array.isArray(ctGrid) && ctGrid.length) { __ctPayload.gridRows = ctGrid; __ctPayload.gridTotal = Number(ctPs.bid) || 0 }
       const res = await fetch('/api/generate-countertop-proposal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1231,12 +1243,20 @@ const __ctPayload = { jobId: selectedJob.id, unitTypes: unitTypesPayload, totals
     setCtGenerating(false)
   }
 
-  async function generateProposal(previewMode = false) {
+  async function generateProposal(previewMode = false, captureGrid = false) {
     if (!selectedJob) return
     setProposalLoading(true)
     try {
 const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: proposalNotes, marginPct: Number(proposalMargin), grossCostOverride: Number(proposalGross) || 0, salesTaxPct: Number(proposalSalesTax), additionalLineItems, bidSections, freightPassThrough: proposalFreight !== '' ? Number(proposalFreight) : null, mfrTaxPassThrough: proposalMfrTax !== '' ? Number(proposalMfrTax) : null, applyDealerDiscount: applyDiscount, dealerDiscountPct: discountPct, costLeedo: priceLeedo !== '' ? Number(priceLeedo) : null, sellLeedo: sellLeedo !== '' ? Number(sellLeedo) : null, costRta: priceRta !== '' ? Number(priceRta) : null, sellRta: sellRta !== '' ? Number(sellRta) : null, installLeedo: installLeedo !== '' ? Number(installLeedo) : null, installRta: installRta !== '' ? Number(installRta) : null, literaturePaths: litSelected.map(id => (specLib.find(s => s.id === id) || {}).file_path).filter(Boolean), hideUnitPricing, totalOnly, brandAs, hwPieces: Number(hwPieces) || 0, hwRate: Number(hwRate) || 4, master: masterCost, preview: !!previewMode, breakoutInstall, includeRta, propNum: cabPropNum, pricingSummary: { bid: Number(psFields.bid) || 0, cost: (Number(psFields.cost) || 0) + (Number(psFields.freight) || 0) + (Number(psFields.install) || 0) + (Number(psFields.other) || 0) } }
       __cabPayload.textOverrides = cabTextOverrides
+      if (captureGrid) {
+        const rg = await fetch('/api/generate-proposal', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ ...__cabPayload, gridOnly: true, preview: true, gridRows: null }) })
+        const jg = await rg.json()
+        if (!rg.ok) throw new Error(jg.error || 'Failed')
+        setCabGrid(Array.isArray(jg.rows) ? jg.rows : [])
+        setGridKind('cab'); setProposalLoading(false); return
+      }
+      if (Array.isArray(cabGrid) && cabGrid.length) { __cabPayload.gridRows = cabGrid; __cabPayload.gridTotal = Number(psFields.bid) || 0 }
       const response = await fetch('/api/generate-proposal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2304,6 +2324,10 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                         </div>
                       ))}
                     </div>
+                    {Array.isArray(cabGrid) && cabGrid.length > 0 && <div style={{ fontSize:11, color:'#2D7A3A', fontWeight:700, margin:'8px 0 2px' }}>⊞ GRID MODE — this proposal prints from your edited grid, not the worksheets</div>}
+                    <div style={{ margin:'6px 0' }}>
+                      <button onClick={()=>{ if (Array.isArray(cabGrid) && cabGrid.length) setGridKind('cab'); else generateProposal(false, true) }} disabled={proposalLoading} style={{ padding:'7px 14px', background:'#fff', color:'#2D7A3A', border:'1.5px solid #2D7A3A', borderRadius:8, cursor:'pointer', fontSize:12, fontWeight:700 }}>⊞ {Array.isArray(cabGrid) && cabGrid.length ? 'Edit Proposal Grid' : 'Edit as Grid (Excel-style)'}</button>
+                    </div>
                     <div style={{ display:'flex', gap:8 }}>
                       <button onClick={()=>generateProposal(true)} disabled={proposalLoading} style={{ flex:1, padding: 10, background: '#fff', color: '#3C3489', border: '1.5px solid #3C3489', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
                         {proposalLoading ? '…' : '👁 Preview'}
@@ -3221,6 +3245,10 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                       </div>
                     </details>
 
+                      {Array.isArray(ctGrid) && ctGrid.length > 0 && <div style={{ fontSize:11, color:'#2D7A3A', fontWeight:700, margin:'8px 0 2px' }}>⊞ GRID MODE — this proposal prints from your edited grid, not the worksheet</div>}
+                      <div style={{ margin:'6px 0' }}>
+                        <button onClick={()=>{ if (Array.isArray(ctGrid) && ctGrid.length) setGridKind('ct'); else generateCtProposal(false, true) }} disabled={ctGenerating} style={{ padding:'7px 14px', background:'#fff', color:'#2D7A3A', border:'1.5px solid #2D7A3A', borderRadius:8, cursor:'pointer', fontSize:12, fontWeight:700 }}>⊞ {Array.isArray(ctGrid) && ctGrid.length ? 'Edit Proposal Grid' : 'Edit as Grid (Excel-style)'}</button>
+                      </div>
                       <div style={{ display:'flex', gap:8 }}>
                       <button onClick={()=>generateCtProposal(true)} disabled={ctGenerating} style={{ flex:1, padding: 10, marginTop: 12, background: '#fff', color: '#8B6914', border: '1.5px solid #8B6914', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
                         {ctGenerating ? '…' : '👁 Preview'}
@@ -3250,6 +3278,52 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
 )}
 
 
+                  {gridKind && (() => {
+                    const gRows = gridKind === 'cab' ? (cabGrid || []) : (ctGrid || [])
+                    const setG = gridKind === 'cab' ? setCabGrid : setCtGrid
+                    const up = (i, patch) => setG(gRows.map((r, k) => k === i ? { ...r, ...patch } : r))
+                    const ins = (i) => setG([...gRows.slice(0, i + 1), { l: '', r: '', s: 'text' }, ...gRows.slice(i + 1)])
+                    const del = (i) => setG(gRows.filter((_, k) => k !== i))
+                    const mv = (i, d) => { const k = i + d; if (k < 0 || k >= gRows.length) return; const c = gRows.slice(); const t2 = c[i]; c[i] = c[k]; c[k] = t2; setG(c) }
+                    const bsty = { padding:'2px 7px', fontSize:11, border:'0.5px solid #ccc', borderRadius:5, cursor:'pointer', background:'#fff' }
+                    return (
+                      <div style={{ position:'fixed', inset:0, background:'rgba(20,20,30,0.75)', zIndex:320, display:'flex', alignItems:'center', justifyContent:'center', padding:18 }}>
+                        <div style={{ background:'#fff', borderRadius:12, width:'min(1020px, 96vw)', maxHeight:'92vh', display:'flex', flexDirection:'column', padding:16 }}>
+                          <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:8, flexWrap:'wrap' }}>
+                            <div style={{ fontWeight:700, fontSize:14 }}>⊞ {gridKind === 'cab' ? 'Cabinet' : 'Countertop'} Proposal Grid</div>
+                            <span style={{ fontSize:10.5, color:'#888' }}>Every row prints on the PDF in this order. BAND = green section header · RIGHT column = the price box. Saves automatically.</span>
+                            <div style={{ marginLeft:'auto', display:'flex', gap:6, flexWrap:'wrap' }}>
+                              <button onClick={()=>{ setGridKind(null); if (gridKind === 'cab') generateProposal(true); else generateCtProposal(true) }} style={{ ...bsty, background:'#3C3489', color:'#fff', border:'none', fontWeight:700, padding:'5px 12px' }}>👁 Preview PDF</button>
+                              <button onClick={()=>{ if (confirm('Rebuild the grid from the worksheets? ALL your edited/added rows will be replaced with freshly generated ones.')) { if (gridKind === 'cab') generateProposal(false, true); else generateCtProposal(false, true) } }} style={bsty}>↻ Rebuild from worksheets</button>
+                              <button onClick={()=>{ if (confirm('Leave grid mode? The proposal goes back to printing straight from the worksheets. Your grid rows are discarded.')) { setG(null); setGridKind(null) } }} style={{ ...bsty, color:'#A32D2D' }}>Back to auto</button>
+                              <button onClick={()=>setGridKind(null)} style={{ ...bsty, fontWeight:700 }}>✕ Close</button>
+                            </div>
+                          </div>
+                          <div style={{ display:'grid', gridTemplateColumns:'72px 1fr 120px 118px', gap:5, fontSize:9.5, fontWeight:700, color:'#888', padding:'0 2px 4px' }}>
+                            <div>STYLE</div><div>LINE TEXT</div><div>RIGHT ($)</div><div></div>
+                          </div>
+                          <div style={{ overflowY:'auto', flex:1, paddingRight:4 }}>
+                            {gRows.map((r, i) => (
+                              <div key={i} style={{ display:'grid', gridTemplateColumns:'72px 1fr 120px 118px', gap:5, marginBottom:3, alignItems:'center', background: r.s === 'band' ? '#EDF3EC' : 'transparent', borderRadius:5, padding:'1px 2px' }}>
+                                <select value={r.s || 'text'} onChange={e=>up(i, { s: e.target.value })} style={{ padding:'3px 2px', fontSize:10.5, border:'0.5px solid #ddd', borderRadius:5 }}>
+                                  <option value="band">BAND</option><option value="bold">BOLD</option><option value="text">TEXT</option>
+                                </select>
+                                <input value={r.l || ''} onChange={e=>up(i, { l: e.target.value })} style={{ padding:'4px 7px', fontSize:11.5, border:'0.5px solid #ddd', borderRadius:5, fontWeight: r.s !== 'text' ? 700 : 400 }}/>
+                                <input value={r.r || ''} onChange={e=>up(i, { r: e.target.value })} placeholder="—" style={{ padding:'4px 7px', fontSize:11.5, border:'0.5px solid #ddd', borderRadius:5, textAlign:'right', fontWeight:600 }}/>
+                                <div style={{ display:'flex', gap:3 }}>
+                                  <button title="Move up" onClick={()=>mv(i, -1)} style={bsty}>↑</button>
+                                  <button title="Move down" onClick={()=>mv(i, 1)} style={bsty}>↓</button>
+                                  <button title="Insert row below" onClick={()=>ins(i)} style={{ ...bsty, color:'#2D7A3A', fontWeight:700 }}>＋</button>
+                                  <button title="Delete row" onClick={()=>del(i)} style={{ ...bsty, color:'#A32D2D', fontWeight:700 }}>✕</button>
+                                </div>
+                              </div>
+                            ))}
+                            <button onClick={()=>setG([...gRows, { l: '', r: '', s: 'text' }])} style={{ ...bsty, marginTop:6, color:'#2D7A3A', fontWeight:700 }}>＋ Add row at end</button>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })()}
                   <div style={card}>
                     <div style={{ fontWeight: 500, marginBottom: 12 }}><Chevron k="log"/>Activity Log</div>
                     {!isCol('log') && (selectedJob.activity_log || []).filter(l => !String(l.action || '').startsWith('__')).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 12).map(log => (
