@@ -289,6 +289,7 @@ export default function Home() {
   const [cabGrid, setCabGrid] = useState(null)        // Excel-style proposal grid — once set, the PDF prints from it
   const [ctGrid, setCtGrid] = useState(null)
   const [gridKind, setGridKind] = useState(null)      // 'cab' | 'ct' — grid editor open
+  const [gridHover, setGridHover] = useState(-1)
   const [ctTextOverrides,  setCtTextOverrides]  = useState({})
   const [breakoutInstall, setBreakoutInstall] = useState(false)
   const [includeRta,      setIncludeRta]      = useState(true)
@@ -1468,6 +1469,9 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
             {view === 'shipments' && 'Shipments'}
             {view === 'reminders' && 'Reminders'}
             {view === 'job-detail' && selectedJob?.name}
+            {view === 'job-detail' && selectedJob && (selectedJob.tax_rate === null || selectedJob.tax_rate === undefined || selectedJob.tax_rate === '') && (
+              <span title="Sales tax is required on every job — open Proposal Details and enter it, even if it's 0." style={{ marginLeft:10, fontSize:11, fontWeight:800, color:'#fff', background:'#A32D2D', borderRadius:10, padding:'2px 10px', verticalAlign:'middle' }}>! SALES TAX NOT SET</span>
+            )}
           </div>
           <button onClick={() => setShowNewJob(true)} style={{ padding: '6px 14px', fontSize: 12, background: '#3C3489', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}>+ New Job</button>
                 <label style={{ padding: '6px 14px', fontSize: 12, background: '#1B5EA6', color: '#fff', borderRadius: 6, cursor: 'pointer', fontWeight: 500 }}>
@@ -1937,7 +1941,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                           <div><label style={lbl}>No. of Units (proposal)</label><input type="number" value={editFields.units_override ?? ''} placeholder="auto" onChange={e => setEditFields(pv => ({ ...pv, units_override: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>No. of Amenities (proposal)</label><input type="number" value={editFields.amenities_override ?? ''} placeholder="auto" onChange={e => setEditFields(pv => ({ ...pv, amenities_override: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>Est. Delivery</label><input type="date" value={editFields.est_delivery ?? ''} onChange={e => setEditFields(pv => ({ ...pv, est_delivery: e.target.value }))} style={inp} /></div>
-                          <div><label style={lbl}>Sales Tax % (job-wide)</label><input type="number" step="0.01" value={editFields.tax_rate ?? ''} onChange={e => setEditFields(pv => ({ ...pv, tax_rate: e.target.value }))} placeholder="e.g. 9.15" style={inp} /></div>
+                          <div><label style={lbl}>Sales Tax % (job-wide) {(editFields.tax_rate === '' || editFields.tax_rate === null || editFields.tax_rate === undefined) && <span style={{ color:'#A32D2D', fontWeight:800 }}>! REQUIRED — enter 0 if tax-free</span>}</label><input type="number" step="0.01" value={editFields.tax_rate ?? ''} onChange={e => setEditFields(pv => ({ ...pv, tax_rate: e.target.value }))} placeholder="e.g. 9.15" style={(editFields.tax_rate === '' || editFields.tax_rate === null || editFields.tax_rate === undefined) ? { ...inp, border:'1.5px solid #A32D2D', background:'#FDF2F2' } : inp} /></div>
                           <div><label style={lbl}>No. of Deliveries</label><input value={editFields.deliveries_count ?? ''} placeholder="e.g. 4 loads" onChange={e => setEditFields(pv => ({ ...pv, deliveries_count: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>Total Cabinets (proposal)</label><input type="number" value={editFields.total_cabinets_override ?? ''} placeholder="auto from cab list" onChange={e => setEditFields(pv => ({ ...pv, total_cabinets_override: e.target.value }))} style={inp} /></div>
                           <div><label style={lbl}>Door Hinge Type</label>
@@ -2341,6 +2345,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                         <div style={{ display:'flex', gap:10, marginBottom:10, justifyContent:'center' }} onClick={e=>e.stopPropagation()}>
                           <button onClick={()=>{ URL.revokeObjectURL(previewUrl); setPreviewUrl(null) }} style={{ padding:'8px 20px', fontSize:13, background:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:600 }}>✕ Close Preview</button>
                           <button onClick={()=>{ const old2 = previewUrl; URL.revokeObjectURL(old2); if (previewKind === 'ct') generateCtProposal(true); else generateProposal(true) }} style={{ padding:'8px 20px', fontSize:13, background:'#3C3489', color:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:700 }}>↻ Update Preview</button>
+                          <button onClick={()=>{ URL.revokeObjectURL(previewUrl); setPreviewUrl(null); if (previewKind === 'ct') { if (Array.isArray(ctGrid) && ctGrid.length) setGridKind('ct'); else generateCtProposal(false, true) } else { if (Array.isArray(cabGrid) && cabGrid.length) setGridKind('cab'); else generateProposal(false, true) } }} style={{ padding:'8px 20px', fontSize:13, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:700 }}>⊞ Edit This Document</button>
                           <button onClick={()=>{ URL.revokeObjectURL(previewUrl); setPreviewUrl(null); if (previewKind === 'ct') generateCtProposal(false); else generateProposal(false) }} style={{ padding:'8px 20px', fontSize:13, background:'#2D7A3A', color:'#fff', border:'none', borderRadius:8, cursor:'pointer', fontWeight:700 }}>✓ Looks Good — Generate & Download</button>
                         </div>
                         <div style={{ display:'flex', gap:12, flex:1, minHeight:0 }} onClick={e=>e.stopPropagation()}>
@@ -3299,26 +3304,34 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                               <button onClick={()=>setGridKind(null)} style={{ ...bsty, fontWeight:700 }}>✕ Close</button>
                             </div>
                           </div>
-                          <div style={{ display:'grid', gridTemplateColumns:'72px 1fr 120px 118px', gap:5, fontSize:9.5, fontWeight:700, color:'#888', padding:'0 2px 4px' }}>
-                            <div>STYLE</div><div>LINE TEXT</div><div>RIGHT ($)</div><div></div>
-                          </div>
-                          <div style={{ overflowY:'auto', flex:1, paddingRight:4 }}>
-                            {gRows.map((r, i) => (
-                              <div key={i} style={{ display:'grid', gridTemplateColumns:'72px 1fr 120px 118px', gap:5, marginBottom:3, alignItems:'center', background: r.s === 'band' ? '#EDF3EC' : 'transparent', borderRadius:5, padding:'1px 2px' }}>
-                                <select value={r.s || 'text'} onChange={e=>up(i, { s: e.target.value })} style={{ padding:'3px 2px', fontSize:10.5, border:'0.5px solid #ddd', borderRadius:5 }}>
-                                  <option value="band">BAND</option><option value="bold">BOLD</option><option value="text">TEXT</option>
-                                </select>
-                                <input value={r.l || ''} onChange={e=>up(i, { l: e.target.value })} style={{ padding:'4px 7px', fontSize:11.5, border:'0.5px solid #ddd', borderRadius:5, fontWeight: r.s !== 'text' ? 700 : 400 }}/>
-                                <input value={r.r || ''} onChange={e=>up(i, { r: e.target.value })} placeholder="—" style={{ padding:'4px 7px', fontSize:11.5, border:'0.5px solid #ddd', borderRadius:5, textAlign:'right', fontWeight:600 }}/>
-                                <div style={{ display:'flex', gap:3 }}>
-                                  <button title="Move up" onClick={()=>mv(i, -1)} style={bsty}>↑</button>
-                                  <button title="Move down" onClick={()=>mv(i, 1)} style={bsty}>↓</button>
-                                  <button title="Insert row below" onClick={()=>ins(i)} style={{ ...bsty, color:'#2D7A3A', fontWeight:700 }}>＋</button>
-                                  <button title="Delete row" onClick={()=>del(i)} style={{ ...bsty, color:'#A32D2D', fontWeight:700 }}>✕</button>
-                                </div>
-                              </div>
-                            ))}
-                            <button onClick={()=>setG([...gRows, { l: '', r: '', s: 'text' }])} style={{ ...bsty, marginTop:6, color:'#2D7A3A', fontWeight:700 }}>＋ Add row at end</button>
+                          <div style={{ overflowY:'auto', flex:1, background:'#DDDDD8', padding:'16px 8px', borderRadius:8 }}>
+                            <div style={{ width:780, maxWidth:'100%', margin:'0 auto', background:'#fff', boxShadow:'0 2px 16px rgba(0,0,0,0.3)', padding:'22px 26px 26px', border:'1.5px solid #000' }}>
+                              <div style={{ textAlign:'center', fontWeight:800, fontSize:14, background:'#8FAE8C', border:'1px solid #000', padding:'4px 0' }}>MANUFACTURER DIRECT SALES GROUP, LLC</div>
+                              <div style={{ fontSize:9.5, color:'#999', textAlign:'center', padding:'4px 0 8px' }}>— header block (proposal #, contact, customer, logo) prints automatically — the body below is yours: click any line and type —</div>
+                              {gRows.map((r, i) => {
+                                const isBand = r.s === 'band'
+                                const cellIn = { border:'none', outline:'none', background:'transparent', width:'100%', fontSize: isBand ? 11 : 10.5, fontWeight: r.s !== 'text' ? 700 : 400, fontFamily:'Helvetica, Arial, sans-serif', padding:'2px 4px' }
+                                return (
+                                  <div key={i} onMouseEnter={()=>setGridHover(i)} onMouseLeave={()=>setGridHover(-1)} style={{ position:'relative', display:'flex', background: isBand ? '#8FAE8C' : '#fff', border:'0.75px solid #000', borderTop: i === 0 ? '0.75px solid #000' : 'none' }}>
+                                    <input value={r.l || ''} onChange={e=>up(i, { l: e.target.value })} placeholder={isBand ? 'SECTION HEADER' : ''} style={{ ...cellIn, flex:1 }}/>
+                                    <input value={r.r || ''} onChange={e=>up(i, { r: e.target.value })} placeholder="" title="Right price column — leave blank for none" style={{ ...cellIn, width:92, textAlign:'right', borderLeft:'0.75px solid #000', fontWeight:700 }}/>
+                                    {gridHover === i && (
+                                      <div style={{ position:'absolute', right:96, top:-11, display:'flex', gap:3, background:'#fff', border:'0.5px solid #bbb', borderRadius:6, padding:'2px 5px', boxShadow:'0 2px 8px rgba(0,0,0,0.25)', zIndex:5, alignItems:'center' }}>
+                                        <select value={r.s || 'text'} onChange={e=>up(i, { s: e.target.value })} style={{ fontSize:9.5, border:'0.5px solid #ddd', borderRadius:4 }}>
+                                          <option value="band">BAND</option><option value="bold">BOLD</option><option value="text">TEXT</option>
+                                        </select>
+                                        <button title="Move up" onClick={()=>mv(i, -1)} style={{ border:'none', background:'none', cursor:'pointer', fontSize:11 }}>↑</button>
+                                        <button title="Move down" onClick={()=>mv(i, 1)} style={{ border:'none', background:'none', cursor:'pointer', fontSize:11 }}>↓</button>
+                                        <button title="Insert row below" onClick={()=>ins(i)} style={{ border:'none', background:'none', cursor:'pointer', fontSize:11, color:'#2D7A3A', fontWeight:800 }}>＋</button>
+                                        <button title="Delete this line" onClick={()=>del(i)} style={{ border:'none', background:'none', cursor:'pointer', fontSize:11, color:'#A32D2D', fontWeight:800 }}>✕</button>
+                                      </div>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                              <button onClick={()=>setG([...gRows, { l: '', r: '', s: 'text' }])} style={{ marginTop:8, padding:'3px 12px', fontSize:11, border:'1px dashed #2D7A3A', borderRadius:6, cursor:'pointer', background:'#fff', color:'#2D7A3A', fontWeight:700 }}>＋ Add line at end</button>
+                              <div style={{ fontSize:9.5, color:'#999', textAlign:'center', paddingTop:10 }}>— thank-you, signature & footer print automatically below —</div>
+                            </div>
                           </div>
                         </div>
                       </div>
