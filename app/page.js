@@ -2948,8 +2948,9 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                       const contract = effVal(selectedJob)
                       const coApproved = cos.filter(c => c[3] === 'approved').reduce((s, c) => s + (Number(c[2]) || 0), 0)
                       const revised = contract + coApproved
-                      const billed = inv.reduce((s, i) => s + (Number(i[2]) || 0), 0)
-                      const paid = inv.filter(i => i[3] === 'paid').reduce((s, i) => s + (Number(i[2]) || 0), 0)
+                      const __today = new Date().toISOString().split('T')[0]
+                      const billed = inv.filter(i => !i[1] || i[1] <= __today).reduce((s, i) => s + (Number(i[2]) || 0), 0)
+                      const paid = inv.filter(i => i[3] === 'paid' && (!i[1] || i[1] <= __today)).reduce((s, i) => s + (Number(i[2]) || 0), 0)
                       const saveFin = async (patch) => { await supabase.from('jobs').update(patch).eq('id', selectedJob.id); setSelectedJob({ ...selectedJob, ...patch }) }
                       return (
                         <div>
@@ -3361,9 +3362,14 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
               const coA = cos.filter(c => c[3]==='approved').reduce((s,c)=>s+(Number(c[2])||0),0)
               const coP = cos.filter(c => c[3]==='pending').reduce((s,c)=>s+(Number(c[2])||0),0)
               const revised = contract + coA
-              const billed = inv.reduce((s,i)=>s+(Number(i[2])||0),0)
-              const paid = inv.filter(i=>i[3]==='paid').reduce((s,i)=>s+(Number(i[2])||0),0)
-              return { j, contract, coA, coP, revised, billed, paid, ar: billed-paid, toBill: revised-billed }
+              // An invoice only counts as BILLED once its sent date arrives; future-dated rows are a billing schedule and stay in Left to Bill
+              const sentInv = inv.filter(i => !i[1] || i[1] <= todayISO)
+              const dueOf = (i) => i[4] || (i[1] ? new Date(new Date(i[1]).getTime() + 30*86400000).toISOString().split('T')[0] : null)
+              const billed = sentInv.reduce((s,i)=>s+(Number(i[2])||0),0)
+              const paid = sentInv.filter(i=>i[3]==='paid').reduce((s,i)=>s+(Number(i[2])||0),0)
+              // AR Outstanding = billed, unpaid AND past its due date (not-yet-due sits in the Current bucket)
+              const ar = sentInv.filter(i => i[3] !== 'paid' && (!dueOf(i) || dueOf(i) <= todayISO)).reduce((s,i)=>s+(Number(i[2])||0),0)
+              return { j, contract, coA, coP, revised, billed, paid, ar, toBill: revised-billed }
             }).sort((a,b)=>b.revised-a.revised)
             const T = (k) => rows.reduce((s,r)=>s+r[k],0)
             return (
@@ -3381,17 +3387,17 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                   const openInv = rows.flatMap(r => (r.j.invoices || []).map((i, idx) => ({ i, idx })).filter(x => x.i[3] !== 'paid').map(({ i, idx }) => {
                     const due = i[4] || (i[1] ? new Date(new Date(i[1]).getTime() + 30*86400000).toISOString().split('T')[0] : null)
                     const od = due && due < todayISO ? daysPast(due) : 0
-                    return { j: r.j, idx, num: i[0], date: i[1], amt: Number(i[2]) || 0, cost: i[6] ?? '', due, od }
+                    return { j: r.j, idx, num: i[0], date: i[1], amt: Number(i[2]) || 0, cost: i[6] ?? '', due, od, sched: !!(i[1] && i[1] > todayISO) }
                   })).sort((a, b) => b.od - a.od || String(a.due || '').localeCompare(String(b.due || '')))
                   const mNow = todayISO.substring(0, 7)
                   const paidMo = rows.flatMap(r => r.j.invoices || []).filter(i => i[3] === 'paid' && String(i[5] || '').substring(0, 7) === mNow).reduce((s, i) => s + (Number(i[2]) || 0), 0)
-                  const buckets = [['Current', 0, 0], ['1–30 Past Due', 1, 30], ['31–60 Past Due', 31, 60], ['61+ Past Due', 61, 999999]].map(([l, lo, hi]) => [l, openInv.filter(x => x.od >= lo && x.od <= hi).reduce((s, x) => s + x.amt, 0)])
+                  const buckets = [['Current', 0, 0], ['1–30 Past Due', 1, 30], ['31–60 Past Due', 31, 60], ['61+ Past Due', 61, 999999]].map(([l, lo, hi]) => [l, openInv.filter(x => !x.sched && x.od >= lo && x.od <= hi).reduce((s, x) => s + x.amt, 0)])
                   return (<>
                     <div style={{ display:'grid', gridTemplateColumns:'repeat(7,1fr)', gap:10, marginBottom:14 }}>
                       {(() => {
                         const apAll = rows.flatMap(r2 => (r2.j.payables || []).filter(p2 => !p2.paid).map(p2 => ({ amt: Number(p2.amount) || 0 })))
                         const apOut = apAll.reduce((s2, x2) => s2 + x2.amt, 0)
-                        const allInv = rows.flatMap(r2 => r2.j.invoices || [])
+                        const allInv = rows.flatMap(r2 => (r2.j.invoices || []).filter(i2 => !i2[1] || i2[1] <= todayISO))
                         const bS = allInv.reduce((s2, i2) => s2 + (Number(i2[2]) || 0), 0)
                         const cS = allInv.reduce((s2, i2) => s2 + (Number(i2[6]) || 0), 0)
                         return [['AP Owed', apOut, apOut > 0 ? '#A32D2D' : '#ccc'], ['True GM (billed)', bS > 0 && cS > 0 ? ((1 - cS / bS) * 100).toFixed(1) + '%' : '—', '#2D7A3A']].map(([l, v, c2]) => (
@@ -3435,7 +3441,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                                     <div style={{ fontWeight:600 }}>{fmt(x.amt)}</div>
                                     <div><input type="number" placeholder="cost $" defaultValue={x.cost} onBlur={async e=>{ const val = e.target.value === '' ? '' : Number(e.target.value); if (val === x.cost) return; const nv = (x.j.invoices || []).map((r2, k) => k === x.idx ? [r2[0], r2[1], r2[2], r2[3], r2[4] || '', r2[5] || '', val] : r2); const { error } = await supabase.from('jobs').update({ invoices: nv }).eq('id', x.j.id); if (error) alert('SAVE FAILED: ' + error.message); else loadJobs() }} style={{ width:'100%', maxWidth:90, padding:'2px 6px', border:'0.5px solid #ddd', borderRadius:5, fontSize:11, textAlign:'right' }}/></div>
                                     <div style={{ fontSize:10.5, fontWeight:600, color: gmX !== null ? (gmX < 15 ? '#A32D2D' : '#2D7A3A') : '#ccc' }}>{gmX !== null ? gmX.toFixed(1) + '%' : '—'}</div>
-                                    <div>{x.od > 0 ? <span style={{ fontSize:10, fontWeight:700, color:'#fff', background:'#A32D2D', borderRadius:10, padding:'2px 8px' }}>{x.od}d OVERDUE</span> : <span style={{ fontSize:10, fontWeight:600, color:'#2D7A3A' }}>current</span>}</div>
+                                    <div>{x.sched ? <span style={{ fontSize:10, fontWeight:600, color:'#888', background:'#EEE', borderRadius:10, padding:'2px 8px' }}>SCHEDULED {fmtD(x.date)}</span> : x.od > 0 ? <span style={{ fontSize:10, fontWeight:700, color:'#fff', background:'#A32D2D', borderRadius:10, padding:'2px 8px' }}>{x.od}d OVERDUE</span> : <span style={{ fontSize:10, fontWeight:600, color:'#2D7A3A' }}>current</span>}</div>
                                   </React.Fragment>
                                 )})}
                               </div>
