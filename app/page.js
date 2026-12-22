@@ -727,8 +727,17 @@ export default function Home() {
     }).eq('id', selectedJob.id)
     if (saveErr) { alert('SAVE FAILED — nothing was stored: ' + saveErr.message + '\n\nTell Cole this exact message.'); setSavingEdits(false); return }
     for (const ut of editUnitTypes) {
-      await supabase.from('unit_types').update({ unit_quantity: ut.unit_quantity }).eq('id', ut.id)
+      if (ut._del) { if (ut.id) await supabase.from('unit_types').delete().eq('id', ut.id); continue }
+      if (ut._new) {
+        if ((ut.unit_type_name || '').trim()) {
+          const { data: ins } = await supabase.from('unit_types').insert({ job_id: selectedJob.id, unit_type_name: ut.unit_type_name.trim(), unit_quantity: Number(ut.unit_quantity) || 0, cabinet_count: ut.cabinet_count == null ? null : Number(ut.cabinet_count) }).select().single()
+          if (ins) { ut.id = ins.id; delete ut._new }
+        }
+        continue
+      }
+      await supabase.from('unit_types').update({ unit_quantity: ut.unit_quantity, unit_type_name: ut.unit_type_name, cabinet_count: ut.cabinet_count == null ? null : Number(ut.cabinet_count) }).eq('id', ut.id)
     }
+    setEditUnitTypes(p => p.filter(u => !u._del))
     await logActivity(selectedJob.id, 'Proposal details edited')
     const { data } = await supabase.from('jobs').select('*, unit_types(*), activity_log(*), reminders(*)').eq('id', selectedJob.id).single()
     if (data) setSelectedJob(data)
@@ -1952,23 +1961,31 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                             <datalist id="door-finish-options">{DOOR_FINISHES.map(f => <option key={f} value={f} />)}</datalist></div>
                         </div>
                         <div style={{ marginBottom: 14 }}><label style={lbl}>Scope Notes</label><textarea value={editFields.scope_notes} onChange={e => setEditFields(p => ({ ...p, scope_notes: e.target.value }))} style={{ ...inp, height: 56, resize: 'vertical' }} /></div>
-                        {editUnitTypes.length > 0 && (
-                          <div style={{ marginBottom: 14 }}>
-                            <label style={lbl}>Unit Type Quantities</label>
-                            <div style={{ background: '#f9f9f9', borderRadius: 6, padding: 10 }}>
-                              {editUnitTypes.map((ut, i) => (
-                                <div key={ut.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                                  <span style={{ flex: 1, fontSize: 12 }}>{ut.unit_type_name}</span>
-                                  <label style={{ fontSize: 10, color: '#888' }}>Units:</label>
-                                  <input type="number" min="0" value={ut.unit_quantity}
-                                    onChange={e => { const u = [...editUnitTypes]; u[i] = { ...ut, unit_quantity: Number(e.target.value) }; setEditUnitTypes(u) }}
-                                    style={{ width: 60, padding: '4px 6px', border: '0.5px solid #ccc', borderRadius: 4, fontSize: 12 }} />
-                                  <span style={{ fontSize: 11, color: '#888' }}>{ut.cabinet_count} cabs</span>
-                                </div>
-                              ))}
-                            </div>
+                        <div style={{ marginBottom: 14 }}>
+                          <label style={lbl}>Unit Type Quantities (name · units · cabs per unit — all editable)</label>
+                          <div style={{ background: '#f9f9f9', borderRadius: 6, padding: 10 }}>
+                            {editUnitTypes.filter(ut => !ut._del).map((ut) => { const i = editUnitTypes.indexOf(ut); return (
+                              <div key={ut.id || ut._key} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                                <input value={ut.unit_type_name || ''} placeholder="Unit type (e.g. B1a)"
+                                  onChange={e => { const u = [...editUnitTypes]; u[i] = { ...ut, unit_type_name: e.target.value }; setEditUnitTypes(u) }}
+                                  style={{ flex: 1, padding: '4px 8px', border: '0.5px solid #ccc', borderRadius: 4, fontSize: 12, fontWeight: 600 }} />
+                                <label style={{ fontSize: 10, color: '#888' }}>Units:</label>
+                                <input type="number" min="0" value={ut.unit_quantity}
+                                  onChange={e => { const u = [...editUnitTypes]; u[i] = { ...ut, unit_quantity: Number(e.target.value) }; setEditUnitTypes(u) }}
+                                  style={{ width: 60, padding: '4px 6px', border: '0.5px solid #ccc', borderRadius: 4, fontSize: 12 }} />
+                                <label style={{ fontSize: 10, color: '#888' }}>Cabs/unit:</label>
+                                <input type="number" min="0" value={ut.cabinet_count ?? ''}
+                                  onChange={e => { const u = [...editUnitTypes]; u[i] = { ...ut, cabinet_count: e.target.value === '' ? null : Number(e.target.value) }; setEditUnitTypes(u) }}
+                                  style={{ width: 60, padding: '4px 6px', border: '0.5px solid #ccc', borderRadius: 4, fontSize: 12 }} />
+                                <button onClick={() => { const u = [...editUnitTypes]; if (ut._new) u.splice(i, 1); else u[i] = { ...ut, _del: true }; setEditUnitTypes(u) }}
+                                  title="Remove this unit type" style={{ padding: '3px 8px', background: '#FCEBEB', color: '#A32D2D', border: 'none', borderRadius: 5, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>✕</button>
+                              </div>
+                            )})}
+                            <button onClick={() => setEditUnitTypes(p => [...p, { _new: true, _key: Date.now(), unit_type_name: '', unit_quantity: 0, cabinet_count: null }])}
+                              style={{ fontSize: 11, padding: '4px 10px', background: '#fff', border: '1px dashed #2D7A3A', color: '#2D7A3A', borderRadius: 6, cursor: 'pointer', fontWeight: 700 }}>+ Add Unit Type</button>
+                            <div style={{ fontSize: 10, color: '#888', marginTop: 6 }}>Unit types live here — NOT in Additional Line Items below (those print as $ lines on the proposal).</div>
                           </div>
-                        )}
+                        </div>
                         <div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                             <label style={lbl}>Additional Line Items</label>
