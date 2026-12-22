@@ -59,7 +59,8 @@ function normSku(s) {
 }
 function categoryOf(sku, aiCategory) {
   const u = normSku(sku)
-  if (APPLIANCE_RE.test(u)) return 'appliance'
+  if (aiCategory === 'gap' || u === 'GAP' || u === 'OPEN') return 'gap'
+  if (aiCategory === 'appliance' || APPLIANCE_RE.test(u) || /^(FRIDGE|FRG|RNG|MIC|OTR|DW-|HOOD)/.test(u)) return 'appliance'
   if (FILLER_RE.test(u)) return 'filler'
   if (/^(CROWN|MOLD|LR|SCRIBE|VALANCE|LRM|CM)/.test(u)) return 'trim'
   if (aiCategory === 'filler' || aiCategory === 'panel' || aiCategory === 'trim') return aiCategory === 'trim' ? 'trim' : 'filler'
@@ -167,7 +168,15 @@ ${ctx.label ? `User label for this crop: "${ctx.label}".` : ''}
 ${ctx.sheet ? `Sheet: ${ctx.sheet}.` : ''}
 ${hasTiles ? `The FIRST image is the whole elevation. The other images are overlapping ZOOMED pieces of the same elevation, left-to-right / top-to-bottom, for reading small dimensions and tags. NEVER count a cabinet twice because it appears in two zoom images — count from the whole elevation and use the zooms only to read sizes.` : ''}
 
-TASK: list every cabinet shown in FRONT VIEW, run by run, LEFT TO RIGHT.
+TASK: list everything shown in FRONT VIEW, run by run, LEFT TO RIGHT, with its WIDTH in inches,
+so the elevation can be redrawn to scale. Use two runs: "wall" (upper level) and "base" (floor level).
+- Each run must cover the FULL elevation width from left to right. Appliances and open spaces take up width too:
+  put them in the run as items (category "appliance" e.g. {"sku":"FRIDGE","width":36}, {"sku":"DW","width":24}, {"sku":"RANGE","width":30},
+  over-range microwave goes in the WALL run {"sku":"OTR MICRO","width":30,"category":"appliance"}),
+  and empty wall / open space as {"sku":"GAP","width":N,"category":"gap"}.
+- Tall cabinets (pantry / utility UC, P, T) go in the BASE run; put a GAP of the same width in the wall run above them.
+- Wall cabinets that are NOT top-aligned at 96" AFF (e.g. stacked to the ceiling over a range or fridge) get "top_aff".
+- Fillers and base/return panels get their real width (e.g. 3, 1.5).
 
 RULES
 1. If the drawing prints cabinet tags / SKUs, copy them exactly.
@@ -176,18 +185,19 @@ RULES
    B=Base B[w] (single door/drawer) · DB=Drawer base DB[w]-[drawer count] (DB18-3) · SB=Sink base SB[w]
    BB=Blind base · BMC=Base microwave · P or PT=Pantry/tall P[w][h]x[d] (P1884x24) · LT/LC=Linen
    VB=Vanity base VB[w] · VDB=Vanity drawer base VDB[w]-[drawers] · VSB=Vanity sink base VSB[w]
+   UC=Utility/tall UC[w][h]X[d] (UC1596X24) · W[w][h]X24 = 24"-deep wall over fridge (W3624X24)
    ADA/accessible (lowered 32.5" or knee-space) cabinets: add -32.5 (B18-32.5) or note ADA in description.
    Standard widths: 9,12,15,18,21,24,27,30,33,36,39,42,45,48. Wall heights: 12,15,18,24,30,36,42.
 3. Count DRAWERS from the drawer fronts you can see (DB18-3 vs DB18-4).
-4. Fillers / end panels / toe kick / scribe / crown go in the run too, with category "filler" or "trim" (WF330 = wall filler 3x30, BF3 / F3 base filler, BEP = base end panel, REP = refrigerator end panel).
-5. Appliances (range, DW, fridge, OTR microwave, hood) are NOT cabinets — list them only in "appliances".
+4. Fillers / end panels go in the run with category "filler" (WF330 = wall filler 3x30, F3 / BF3 base filler, BRP1.5S = base return panel, BEP / REP end panels). Toe kick, scribe and crown: category "trim".
+5. Appliances (range, DW, fridge, OTR microwave, hood) are NOT cabinets — category "appliance" in the runs (for spacing) and also list them in "appliances".
 6. A cabinet drawn in SIDE view at the edge of this elevation (a return / corner seen from the side) belongs to the adjoining elevation. Do NOT put it in the runs; list it in "edge_returns".
 7. Be honest: if a width or height is a guess, set confidence "low".
 
 Return ONLY JSON:
 {"label":"Unit A1 Kitchen","room":"kitchen","unit_types_shown":["A1"],
- "runs":[{"level":"wall","left_to_right":[{"sku":"W1530","desc":"Wall 15x30","category":"cabinet","confidence":"high"}]},
-         {"level":"base","left_to_right":[{"sku":"DB18-3","desc":"Drawer base 18, 3 drawers","category":"cabinet","confidence":"high"}]}],
+ "runs":[{"level":"wall","left_to_right":[{"sku":"W3624X24","width":36,"desc":"Wall 36x24 over fridge","category":"cabinet","confidence":"high"},{"sku":"W2442","width":24,"desc":"Wall 24x42","category":"cabinet","confidence":"high"},{"sku":"W3030","width":30,"top_aff":108,"desc":"Wall 30x30","category":"cabinet","confidence":"high"},{"sku":"OTR MICRO","width":30,"category":"appliance"}]},
+         {"level":"base","left_to_right":[{"sku":"FRIDGE","width":36,"category":"appliance"},{"sku":"BRP1.5S","width":1.5,"category":"filler"},{"sku":"DW","width":24,"category":"appliance"},{"sku":"SB33","width":33,"desc":"Sink base 33","category":"cabinet","confidence":"high"}]}],
  "appliances":["range 30","dishwasher"],"edge_returns":[],"notes":""}
 room must be one of: kitchen, bath, laundry, amenity, other.`
 
@@ -198,7 +208,7 @@ function aggregate(read) {
       const sku = normSku(it.sku)
       if (!sku) continue
       const cat = categoryOf(sku, it.category)
-      if (cat === 'appliance') continue
+      if (cat === 'appliance' || cat === 'gap') continue
       const cur = map.get(sku) || { sku, qty: 0, desc: it.desc || '', category: cat, low: false, level: run.level }
       cur.qty += 1
       if (it.confidence === 'low') cur.low = true
@@ -249,6 +259,18 @@ async function readElevation(body) {
     if (third) { parsed.push(third); maps.push(aggregate(third)); readsUsed++ }
   }
   const items = vote(maps)
+  const voted = new Map(items.filter(i => i.category === 'cabinet').map(i => [i.sku, { qty: i.qty }]))
+  const cabOnly = m => new Map([...m].filter(([, v]) => v.category === 'cabinet'))
+  let best = maps.findIndex(m => sameCabinets(cabOnly(m), voted))
+  if (best === -1) best = 0
+  const runs = (parsed[best].runs || []).map(r => ({
+    level: r.level === 'wall' ? 'wall' : 'base',
+    left_to_right: (r.left_to_right || []).filter(it => it && it.sku).map(it => {
+      const sku = normSku(it.sku) || 'GAP'
+      return { sku, width: Number(it.width) || null, category: categoryOf(sku, it.category),
+        ...(it.top_aff ? { top_aff: Number(it.top_aff) } : {}), ...(it.height ? { height: Number(it.height) } : {}) }
+    }),
+  })).filter(r => r.left_to_right.length)
   const base = parsed[0]
   return {
     model: first[0].model,
@@ -261,6 +283,7 @@ async function readElevation(body) {
     reads_used: readsUsed,
     unanimous: items.every(i => i.status === 'agreed'),
     items,
+    runs,
   }
 }
 

@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import { createClient } from '@supabase/supabase-js'
+import { runAreaIn, runLF, runSinks, runKind, projectLayout } from '@/lib/ctLayout'
+import { buildCountertopLayoutPdf } from '@/lib/ctLayoutPdf'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
@@ -38,15 +40,15 @@ function unitTotals(ut) {
   const kRuns    = ut.kitchen?.runs          || []
   const vRuns    = ut.vanity?.runs           || []
   const splashes = ut.kitchen?.side_splashes || []
-  const kitchenSF    = kRuns.reduce((s, r) => s + sfFromRun(r.lf, r.depth_in || KITCHEN_DEPTH), 0)
-  const vanitySF     = vRuns.reduce((s, r) => s + sfFromRun(r.lf, r.depth_in || VANITY_DEPTH), 0)
-  const kitchenLF    = kRuns.reduce((s, r) => s + (r.lf || 0), 0)
-  const vanityLF     = vRuns.reduce((s, r) => s + (r.lf || 0), 0)
+  const kitchenSF    = kRuns.reduce((s, r) => s + runAreaIn(r, KITCHEN_DEPTH) / 144, 0)   // includes L-returns
+  const vanitySF     = vRuns.reduce((s, r) => s + runAreaIn(r, VANITY_DEPTH) / 144, 0)
+  const kitchenLF    = kRuns.reduce((s, r) => s + runLF(r, KITCHEN_DEPTH), 0)
+  const vanityLF     = vRuns.reduce((s, r) => s + runLF(r, VANITY_DEPTH), 0)
   const autoBackLF   = kitchenLF
   const backsplashLF = ut.kitchen?.backsplash_lf || autoBackLF
   const sidesSF      = splashes.reduce((s, sp) => s + sfFromRun(sp.height_in || SPLASH_HEIGHT, sp.depth_in || KITCHEN_DEPTH), 0)
   const sidesLF      = splashes.reduce((s, sp) => s + (sp.depth_in || KITCHEN_DEPTH) / 12, 0)
-  const sinkCutouts  = [...kRuns, ...vRuns].filter(r => r.has_sink).length
+  const sinkCutouts  = [...kRuns, ...vRuns].reduce((s, r) => s + runSinks(r), 0)   // double-vanity = 2
   return { kitchenSF, vanitySF, kitchenLF, vanityLF, backsplashLF, sidesSF, sidesLF, sinkCutouts, autoBackLF }
 }
 
@@ -67,6 +69,43 @@ function projectTotals(uts) {
   const materialSF = kSF + vSF + sideSF
   const totalLF    = kLF + vLF
   return { kSF, vSF, kLF, vLF, backLF, sideSF, sidesLF, cuts, materialSF, totalLF }
+}
+
+// ── Layout details under each run (feeds the Countertop Layout PDF) ─────────
+const mini = { padding: '3px 6px', border: '0.5px solid #ccc', borderRadius: 5, fontSize: 11, boxSizing: 'border-box' }
+const miniLbl = { fontSize: 9, color: '#999', marginRight: 3 }
+function RunLayoutRow({ run, section, onSet }) {
+  const kind = section === 'kitchen' ? runKind(run) : 'vanity'
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', padding: '4px 8px', background: '#F4F8F5', borderRadius: 6, border: '0.5px solid #DCE9DF' }}>
+      <span style={{ fontSize: 9, fontWeight: 700, color: '#4E7A5A', letterSpacing: 0.4 }}>LAYOUT</span>
+      {section === 'kitchen' && (
+        <label style={{ display: 'flex', alignItems: 'center' }}><span style={miniLbl}>Piece</span>
+          <select value={run.kind || ''} onChange={e => { onSet('kind', e.target.value || undefined); if (e.target.value === 'island' && (!run.depth_in || Number(run.depth_in) < 34)) onSet('depth_in', 42) }} style={mini}>
+            <option value="">Auto ({kind})</option><option value="perimeter">Perimeter</option><option value="island">Island</option><option value="other">Other (laundry, desk)</option>
+          </select></label>
+      )}
+      {section === 'kitchen' && kind === 'perimeter' && (<>
+        <label style={{ display: 'flex', alignItems: 'center' }}><span style={miniLbl}>L-return&quot;</span>
+          <input type="number" min="0" step="0.5" value={run.return_in || ''} onChange={e => onSet('return_in', Number(e.target.value) || 0)} placeholder="none" style={{ ...mini, width: 62 }} /></label>
+        {Number(run.return_in) > 0 && (
+          <select value={run.return_side || 'right'} onChange={e => onSet('return_side', e.target.value)} style={mini}><option value="right">return right</option><option value="left">return left</option></select>
+        )}
+        <label style={{ display: 'flex', alignItems: 'center' }}><span style={miniLbl}>Opening after&quot;</span>
+          <input type="number" min="0" step="0.5" value={run.opening_in || ''} onChange={e => onSet('opening_in', Number(e.target.value) || 0)} placeholder="none" style={{ ...mini, width: 56 }} /></label>
+        {Number(run.opening_in) > 0 && (
+          <input value={run.opening_label || 'RANGE'} onChange={e => onSet('opening_label', e.target.value.toUpperCase())} style={{ ...mini, width: 76 }} />
+        )}
+      </>)}
+      <label style={{ display: 'flex', alignItems: 'center' }}><span style={miniLbl}>Sinks</span>
+        <input type="number" min="0" max="4" value={runSinks(run)} onChange={e => { const n = Math.max(0, Number(e.target.value) || 0); onSet('sinks', n); onSet('has_sink', n > 0) }} style={{ ...mini, width: 44 }} /></label>
+      {section === 'vanity' && (
+        <label style={{ display: 'flex', alignItems: 'center', fontSize: 10 }}>
+          <input type="checkbox" checked={run.splash !== false} onChange={e => onSet('splash', e.target.checked)} style={{ marginRight: 3 }} />4&quot; splash</label>
+      )}
+      <input value={run.note || ''} onChange={e => onSet('note', e.target.value)} placeholder="note (e.g. ADA - open below)" style={{ ...mini, flex: 1, minWidth: 120 }} />
+    </div>
+  )
 }
 
 export default function CountertopCalc({ jobs }) {
@@ -94,6 +133,13 @@ export default function CountertopCalc({ jobs }) {
     material_type: 'Quartz', fabricator: 'CAPO',
     color: '', thickness: '3CM', edge: 'Eased Edge',
   })
+  const [layoutCfg, setLayoutCfg] = useState({
+    preparedFor: '', preparedBy: '', kitchenSplash: false,
+    slabName: 'Jumbo slab', slabW: 130, slabH: 65, yieldPct: 80,
+    openItems: '', notes: '', sinksBy: 'Sinks by others.',
+  })
+  const [makingLayout, setMakingLayout] = useState(false)
+  const [layoutReading, setLayoutReading] = useState({})   // ui index → 'reading' | 'error'
 
   // ── helpers ──────────────────────────────────────────────────────────────
   function mutate(fn) { setUnitTypes(p => { const u = JSON.parse(JSON.stringify(p)); fn(u); return u }) }
@@ -453,6 +499,80 @@ export default function CountertopCalc({ jobs }) {
       a.click(); URL.revokeObjectURL(url)
     } catch (err) { alert('Error: ' + err.message) }
     setGenerating(false)
+  }
+
+  // ── AI: read countertop PIECES from the unit plan (fills the LAYOUT rows) ─
+  async function readLayoutForUnit(ui, fileList) {
+    const files = Array.from(fileList || []).slice(0, 4)
+    if (!files.length) return
+    const ut = unitTypes[ui]
+    setLayoutReading(p => ({ ...p, [ui]: 'reading' }))
+    try {
+      const fd = new FormData()
+      files.forEach(f => fd.append('files', f))
+      fd.append('typeName', ut.unit_type_name || 'Unit')
+      const res = await fetch('/api/takeoff/ct-layout', { method: 'POST', body: fd, signal: AbortSignal.timeout(200000) })
+      let r
+      try { r = await res.json() } catch { throw new Error(res.status === 413 ? 'File too large - upload just the unit plan page (under 4 MB) or a screenshot' : `Server error ${res.status}`) }
+      if (!r.success) throw new Error(r.error || 'No layout found')
+      const L = r.layout
+      const ft = inch => +(inch / 12).toFixed(4)
+      const kRuns = [
+        ...L.perimeter.map((p, i) => ({ label: p.id || `K${i + 1}`, lf: ft(p.length_in), depth_in: p.depth_in, kind: 'perimeter',
+          return_in: p.return_in || 0, return_side: p.return_side, opening_in: p.opening_after_in || 0,
+          opening_label: p.opening_after_in ? (p.opening_label || 'RANGE') : '', sinks: p.sinks, has_sink: p.sinks > 0, note: p.note, _layoutAI: true })),
+        ...L.islands.map((p, i) => ({ label: p.id || `Island ${i + 1}`, lf: ft(p.length_in), depth_in: p.depth_in, kind: 'island', sinks: p.sinks, has_sink: p.sinks > 0, note: p.note, _layoutAI: true })),
+        ...L.others.map((p, i) => ({ label: p.label || p.id || `Other ${i + 1}`, lf: ft(p.length_in), depth_in: p.depth_in, kind: 'other', sinks: p.sinks, has_sink: p.sinks > 0, note: p.note, _layoutAI: true })),
+      ]
+      const vRuns = L.vanities.map((p, i) => ({ label: p.label || p.id || `Vanity ${i + 1}`, lf: ft(p.length_in), depth_in: p.depth_in, sinks: p.sinks, has_sink: p.sinks > 0, splash: p.splash !== false, note: p.note, _layoutAI: true }))
+      const before = unitTotals(ut)
+      const after = unitTotals({ ...ut, kitchen: { ...(ut.kitchen || {}), runs: kRuns }, vanity: { runs: vRuns } })
+      const hadRuns = (ut.kitchen?.runs?.length || 0) + (ut.vanity?.runs?.length || 0) > 0
+      const msg = `${ut.unit_type_name}: AI layout found ${kRuns.length} kitchen/island pieces and ${vRuns.length} vanities.\n\n` +
+        `Kitchen + island: ${before.kitchenSF.toFixed(1)} -> ${after.kitchenSF.toFixed(1)} SF\n` +
+        `Vanity: ${before.vanitySF.toFixed(1)} -> ${after.vanitySF.toFixed(1)} SF\n` +
+        `Sink cutouts: ${before.sinkCutouts} -> ${after.sinkCutouts}\n` +
+        (r.agree ? '\nBoth AI reads agreed.' : `\nCHECK: the two AI reads disagreed (${(r.review || []).join('; ')}).`) +
+        (L.notes ? `\nAI notes: ${L.notes}` : '') +
+        (hadRuns ? '\n\nReplace this unit type\'s current runs with the AI layout?' : '')
+      if (hadRuns ? !window.confirm(msg) : (alert(msg), false)) { setLayoutReading(p => ({ ...p, [ui]: undefined })); return }
+      mutate(u => {
+        u[ui].kitchen = { ...(u[ui].kitchen || {}), runs: kRuns, backsplash_lf: kRuns.filter(k => k.kind === 'perimeter').reduce((s, k) => s + k.lf, 0), side_splashes: u[ui].kitchen?.side_splashes || [] }
+        u[ui].vanity = { runs: vRuns }
+        if (L.sheet && !u[ui].sheet) u[ui].sheet = L.sheet
+        u[ui]._layoutAgree = !!r.agree
+        u[ui]._layoutReview = r.review || []
+        u[ui]._layoutConfidence = L.confidence
+      })
+      setLayoutReading(p => ({ ...p, [ui]: undefined }))
+    } catch (err) {
+      setLayoutReading(p => ({ ...p, [ui]: 'error' }))
+      alert(`Layout read failed for ${ut.unit_type_name}: ${err.message}`)
+    }
+  }
+
+  // ── Countertop Layout PDF (per-unit drawings, MDSG branded) ──────────────
+  async function downloadLayout() {
+    setMakingLayout(true)
+    try {
+      const job = jobs.find(j => j.id === selectedJobId) || {}
+      let logo = null
+      try { const lr = await fetch('/mdsg-logo.png'); if (lr.ok) logo = new Uint8Array(await lr.arrayBuffer()) } catch {}
+      const bytes = await buildCountertopLayoutPdf({
+        job, unitTypes, logo,
+        config: {
+          ...layoutCfg,
+          preparedFor: layoutCfg.preparedFor || job.gc_name || '',
+          material: propConfig.material_type, color: propConfig.color, thickness: propConfig.thickness, edge: propConfig.edge,
+        },
+      })
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))
+      const a = document.createElement('a'); a.href = url
+      a.download = `MDSG-Countertop-Layout-${(job.name || 'Project').replace(/[^a-z0-9]/gi, '-')}.pdf`
+      document.body.appendChild(a); a.click(); a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 4000)
+    } catch (err) { alert('Layout PDF error: ' + err.message) }
+    setMakingLayout(false)
   }
 
   const totals       = projectTotals(unitTypes)
@@ -1013,11 +1133,28 @@ export default function CountertopCalc({ jobs }) {
             {isExp && (
               <div style={{ padding: 16, borderTop: '0.5px solid #eee' }}>
                 {/* Name + qty */}
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10, marginBottom: 16 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10, marginBottom: 16 }}>
                   <div><label style={lbl}>Unit Type Name</label>
                     <input value={ut.unit_type_name} onChange={e => setUnitField(ui, 'unit_type_name', e.target.value)} style={{ width: '100%', ...inp }} /></div>
                   <div><label style={lbl}>Unit Count</label>
                     <input type="number" min="0" value={ut.unit_quantity || 1} onChange={e => setUnitField(ui, 'unit_quantity', Number(e.target.value))} style={{ width: '100%', ...inp }} /></div>
+                  <div><label style={lbl}>Arch. Sheet</label>
+                    <input value={ut.sheet || ''} onChange={e => setUnitField(ui, 'sheet', e.target.value)} placeholder="e.g. A-701" style={{ width: '100%', ...inp }} /></div>
+                </div>
+
+                {/* ── AI LAYOUT FROM UNIT PLAN ── */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: '#F4F8F5', border: '0.5px solid #7FA387', borderRadius: 8, padding: '8px 12px', marginBottom: 16 }}>
+                  <label style={{ padding: '6px 12px', fontSize: 11, background: layoutReading[ui] === 'reading' ? '#888' : '#4E7A5A', color: '#fff', borderRadius: 6, cursor: layoutReading[ui] === 'reading' ? 'default' : 'pointer', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                    {layoutReading[ui] === 'reading' ? '⏳ Reading layout… (about 1 min)' : '📐 Read layout from unit plan'}
+                    <input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" multiple disabled={layoutReading[ui] === 'reading'} style={{ display: 'none' }}
+                      onChange={e => { if (e.target.files?.length) { readLayoutForUnit(ui, e.target.files); e.target.value = '' } }} />
+                  </label>
+                  <div style={{ fontSize: 10.5, color: '#555', flex: 1, minWidth: 220 }}>
+                    Upload the enlarged unit plan page (plus kitchen/bath elevations if you have them, up to 4 files). The AI fills in K1/K2 pieces, L-returns, range openings, island, vanities and sink counts.
+                  </div>
+                  {ut._layoutReview !== undefined && (ut._layoutAgree
+                    ? <span style={{ fontSize: 10, color: '#2D7A3A', fontWeight: 600 }}>✓ 2 AI reads agreed{ut._layoutConfidence === 'low' ? ' (low confidence - check)' : ''}</span>
+                    : <span style={{ fontSize: 10, color: '#A32D2D', fontWeight: 600 }}>⚑ Check: {(ut._layoutReview || []).join('; ')}</span>)}
                 </div>
 
                 {/* ── KITCHEN ── */}
@@ -1041,18 +1178,20 @@ export default function CountertopCalc({ jobs }) {
                   )}
 
                   {(ut.kitchen?.runs || []).map((run, ri) => (
-                    <div key={ri} style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px 60px 50px 28px', gap: 6, marginBottom: 6, alignItems: 'center' }}>
+                    <div key={ri} style={{ marginBottom: 10 }}><div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px 60px 50px 28px', gap: 6, marginBottom: 3, alignItems: 'center' }}>
                       <input value={run.label} onChange={e => setRun(ui,'kitchen',ri,'label',e.target.value)} style={{ ...inp }} placeholder="e.g. Left run" />
                       <input type="number" step="0.25" min="0" value={String(run.lf).toUpperCase()==='VERIFY'?'':run.lf||''} onChange={e => setRun(ui,'kitchen',ri,'lf',Number(e.target.value))} style={{ ...inp, borderColor: String(run.lf).toUpperCase()==='VERIFY'?'#A32D2D':'#ccc' }} placeholder={String(run.lf).toUpperCase()==='VERIFY'?'⚑ VERIFY':''} />
                       <input type="number" step="1" min="12" max="48" value={run.depth_in || KITCHEN_DEPTH} onChange={e => setRun(ui,'kitchen',ri,'depth_in',Number(e.target.value))} style={{ ...inp }} />
                       <div style={{ fontSize: 11, fontWeight: 500, textAlign: 'center', color: String(run.lf).toUpperCase()==='VERIFY'?'#A32D2D':'#3C3489' }}>
-                        {String(run.lf).toUpperCase()==='VERIFY' ? '⚑' : sfFromRun(run.lf, run.depth_in || KITCHEN_DEPTH).toFixed(2)}
+                        {String(run.lf).toUpperCase()==='VERIFY' ? '⚑' : (runAreaIn(run, KITCHEN_DEPTH) / 144).toFixed(2)}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                         <input type="checkbox" checked={run.has_sink || false} onChange={e => setRun(ui,'kitchen',ri,'has_sink',e.target.checked)} id={`ks-${ui}-${ri}`} />
                         <label htmlFor={`ks-${ui}-${ri}`} style={{ fontSize: 10 }}>yes</label>
                       </div>
                       <button onClick={() => removeRun(ui,'kitchen',ri)} style={{ padding: '3px 6px', background: '#FCEBEB', color: '#A32D2D', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 10 }}>✕</button>
+                    </div>
+                    <RunLayoutRow run={run} section="kitchen" onSet={(f, v) => setRun(ui, 'kitchen', ri, f, v)} />
                     </div>
                   ))}
 
@@ -1110,18 +1249,20 @@ export default function CountertopCalc({ jobs }) {
                   )}
 
                   {(ut.vanity?.runs || []).map((run, ri) => (
-                    <div key={ri} style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px 60px 50px 28px', gap: 6, marginBottom: 6, alignItems: 'center' }}>
+                    <div key={ri} style={{ marginBottom: 10 }}><div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px 60px 50px 28px', gap: 6, marginBottom: 3, alignItems: 'center' }}>
                       <input value={run.label} onChange={e => setRun(ui,'vanity',ri,'label',e.target.value)} style={{ ...inp }} placeholder="e.g. Bathroom vanity" />
                       <input type="number" step="0.25" min="0" value={String(run.lf).toUpperCase()==='VERIFY'?'':run.lf||''} onChange={e => setRun(ui,'vanity',ri,'lf',Number(e.target.value))} style={{ ...inp, borderColor: String(run.lf).toUpperCase()==='VERIFY'?'#A32D2D':'#ccc' }} placeholder={String(run.lf).toUpperCase()==='VERIFY'?'⚑ VERIFY':''} />
                       <input type="number" step="1" min="12" max="36" value={run.depth_in || VANITY_DEPTH} onChange={e => setRun(ui,'vanity',ri,'depth_in',Number(e.target.value))} style={{ ...inp }} />
                       <div style={{ fontSize: 11, fontWeight: 500, textAlign: 'center', color: String(run.lf).toUpperCase()==='VERIFY'?'#A32D2D':'#2D7A3A' }}>
-                        {String(run.lf).toUpperCase()==='VERIFY' ? '⚑' : sfFromRun(run.lf, run.depth_in || VANITY_DEPTH).toFixed(2)}
+                        {String(run.lf).toUpperCase()==='VERIFY' ? '⚑' : (runAreaIn(run, VANITY_DEPTH) / 144).toFixed(2)}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                         <input type="checkbox" checked={run.has_sink || false} onChange={e => setRun(ui,'vanity',ri,'has_sink',e.target.checked)} id={`vs-${ui}-${ri}`} />
                         <label htmlFor={`vs-${ui}-${ri}`} style={{ fontSize: 10 }}>yes</label>
                       </div>
                       <button onClick={() => removeRun(ui,'vanity',ri)} style={{ padding: '3px 6px', background: '#FCEBEB', color: '#A32D2D', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 10 }}>✕</button>
+                    </div>
+                    <RunLayoutRow run={run} section="vanity" onSet={(f, v) => setRun(ui, 'vanity', ri, f, v)} />
                     </div>
                   ))}
                 </div>
@@ -1194,7 +1335,7 @@ export default function CountertopCalc({ jobs }) {
 
   // ── STAGE 3: Generate Proposal ────────────────────────────────────────────
   return (
-    <div style={{ maxWidth: 580, margin: '0 auto' }}>
+    <div style={{ maxWidth: 640, margin: '0 auto' }}>
       <div style={card}>
         <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 16 }}>Generate Countertop Proposal</div>
 
@@ -1243,6 +1384,38 @@ export default function CountertopCalc({ jobs }) {
             </select></div>
           <div><label style={lbl}>Edge Profile</label>
             <input value={propConfig.edge} onChange={e => setPropConfig(p=>({...p,edge:e.target.value}))} style={{ width:'100%', ...inp }} placeholder="e.g. Eased Edge" /></div>
+        </div>
+
+        {/* Countertop Layout PDF options */}
+        <div style={{ background: '#F4F8F5', border: '0.5px solid #7FA387', borderRadius: 8, padding: 14, marginBottom: 16 }}>
+          <div style={{ fontWeight: 600, fontSize: 12, color: '#4E7A5A', marginBottom: 2 }}>Countertop Layout PDF</div>
+          <div style={{ fontSize: 10.5, color: '#666', marginBottom: 10 }}>Summary page + one drawing page per unit type (K1/K2 with L-returns and range openings, island, vanities, sinks, splash), MDSG branded. Uses the material, color, thickness and edge above. Set returns, openings and sink counts on each run in the edit screen.</div>
+          {(() => { const P = projectLayout(unitTypes.filter(u => (u.unit_quantity || 0) > 0), { kitchenSplash: layoutCfg.kitchenSplash }); return (
+            <div style={{ fontSize: 11, color: '#4E7A5A', marginBottom: 10 }}>Layout totals: <b>{Math.round(P.total).toLocaleString()} SF</b> · {P.units} units · {P.kSinks} kitchen + {P.vSinks} vanity sinks</div>) })()}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
+            <div><label style={lbl}>Prepared for</label>
+              <input value={layoutCfg.preparedFor} onChange={e => setLayoutCfg(c => ({ ...c, preparedFor: e.target.value }))} placeholder={(jobs.find(j => j.id === selectedJobId) || {}).gc_name || 'GC / contact'} style={{ width: '100%', ...inp }} /></div>
+            <div><label style={lbl}>Prepared by</label>
+              <input value={layoutCfg.preparedBy} onChange={e => setLayoutCfg(c => ({ ...c, preparedBy: e.target.value }))} placeholder="e.g. Cole" style={{ width: '100%', ...inp }} /></div>
+            <div><label style={lbl}>Slab (name, W x H inches)</label>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <input value={layoutCfg.slabName} onChange={e => setLayoutCfg(c => ({ ...c, slabName: e.target.value }))} style={{ ...inp, flex: 1, minWidth: 0 }} />
+                <input type="number" value={layoutCfg.slabW} onChange={e => setLayoutCfg(c => ({ ...c, slabW: Number(e.target.value) }))} style={{ ...inp, width: 62 }} />
+                <input type="number" value={layoutCfg.slabH} onChange={e => setLayoutCfg(c => ({ ...c, slabH: Number(e.target.value) }))} style={{ ...inp, width: 62 }} />
+              </div></div>
+            <div><label style={lbl}>Slab yield % (incl. breakage)</label>
+              <input type="number" min="40" max="100" value={layoutCfg.yieldPct} onChange={e => setLayoutCfg(c => ({ ...c, yieldPct: Number(e.target.value) }))} style={{ width: '100%', ...inp }} /></div>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, marginBottom: 10 }}>
+            <input type="checkbox" checked={layoutCfg.kitchenSplash} onChange={e => setLayoutCfg(c => ({ ...c, kitchenSplash: e.target.checked }))} />
+            Kitchen 4&quot; splash in our scope (unchecked = kitchen backsplash by others)</label>
+          <label style={lbl}>Open items / RFIs (one per line)</label>
+          <textarea value={layoutCfg.openItems} onChange={e => setLayoutCfg(c => ({ ...c, openItems: e.target.value }))} rows={3} placeholder="e.g. Vanity material: quartz vs cultured marble - which governs?" style={{ width: '100%', ...inp, fontFamily: 'inherit', marginBottom: 8 }} />
+          <label style={lbl}>Layout notes (optional, one per line - blank uses the standard notes)</label>
+          <textarea value={layoutCfg.notes} onChange={e => setLayoutCfg(c => ({ ...c, notes: e.target.value }))} rows={2} style={{ width: '100%', ...inp, fontFamily: 'inherit', marginBottom: 10 }} />
+          <button onClick={downloadLayout} disabled={makingLayout || !unitTypes.length} style={{ width: '100%', padding: 10, fontSize: 13, background: makingLayout ? '#888' : '#4E7A5A', color: '#fff', border: 'none', borderRadius: 6, cursor: makingLayout ? 'default' : 'pointer', fontWeight: 600 }}>
+            {makingLayout ? 'Building layout…' : '⬇ Download Countertop Layout PDF'}
+          </button>
         </div>
 
         <div style={{ display: 'flex', gap: 8 }}>

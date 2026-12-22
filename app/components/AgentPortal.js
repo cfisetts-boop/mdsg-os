@@ -11,6 +11,40 @@ import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { computeCounts, relatedTypeNames, hingeFromSku, normName, isCabinetItem, elevationTotals } from '@/lib/portalCount'
 import { buildPacketPdf, buildSubmittalPdf } from '@/lib/portalPdf'
+import { layoutElevation, runsCabinetCount } from '@/lib/elevationLayout'
+
+// Clean to-scale elevation (same drawing that prints on the submittal)
+const SVG_TEXT = { big: 3.1, mid: 2.3, small: 2.0, tiny: 1.6 }
+function ElevationSvg({ runs, height = 230 }) {
+  const lay = useMemo(() => (runs?.length ? layoutElevation(runs) : null), [runs])
+  if (!lay) return null
+  const { x0, y0, x1, y1 } = lay.bounds
+  const Y = v => y1 - v + y0
+  return (
+    <svg viewBox={`${x0} ${y0} ${x1 - x0} ${y1 - y0}`} style={{ width: '100%', height, background: '#fff', border: `0.5px solid ${BORDER}`, borderRadius: 6 }}>
+      {lay.shapes.map((s, i) => {
+        if (s.t === 'rect') return <rect key={i} x={s.x} y={Y(s.y + s.h)} width={s.w} height={s.h} fill={s.fill || 'none'} stroke={s.stroke === 'none' ? 'none' : s.stroke || '#000'} strokeWidth={(s.sw || 0.5) * 0.25} />
+        if (s.t === 'line') return <line key={i} x1={s.x1} y1={Y(s.y1)} x2={s.x2} y2={Y(s.y2)} stroke={s.stroke || '#000'} strokeWidth={(s.sw || 0.5) * 0.25} strokeDasharray={s.dash ? s.dash.join(' ') : undefined} />
+        if (s.t === 'circle') return <circle key={i} cx={s.cx} cy={Y(s.cy)} r={s.r} fill="none" stroke={s.stroke} strokeWidth={0.1} />
+        let size = (SVG_TEXT[s.size] || 2) * (lay.textScale || 1)
+        if (s.fitW) size = Math.min(size, s.fitW / Math.max(1, String(s.s).length * 0.56))
+        const common = { fontSize: size, fill: s.color || '#000', fontFamily: 'Helvetica, Arial, sans-serif', dominantBaseline: 'middle' }
+        const bgW = String(s.s).length * size * 0.56 + 1
+        if (s.bg && s.rotate !== 90) return <g key={i}><rect x={s.x - bgW / 2} y={Y(s.y) - size * 0.55} width={bgW} height={size * 1.1} fill={s.bg} /><text x={s.x} y={Y(s.y)} {...common} textAnchor="middle">{s.s}</text></g>
+        if (s.rotate === 90) return <text key={i} {...common} textAnchor="middle" transform={`translate(${s.x} ${Y(s.y)}) rotate(-90)`}>{s.s}</text>
+        return <text key={i} x={s.x} y={Y(s.y)} {...common} textAnchor={s.anchor === 'start' ? 'start' : 'middle'}>{s.s}</text>
+      })}
+    </svg>
+  )
+}
+function drawingMismatch(e) {
+  if (!e?.runs?.length) return false
+  const drawn = runsCabinetCount(e.runs)
+  const sched = new Map()
+  ;(e.items || []).filter(isCabinetItem).forEach(i => { const k = String(i.sku).toUpperCase().replace(/\s+/g, ''); sched.set(k, (sched.get(k) || 0) + (Number(i.qty) || 0)) })
+  for (const k of new Set([...drawn.keys(), ...sched.keys()])) if ((drawn.get(k) || 0) !== (sched.get(k) || 0)) return true
+  return false
+}
 
 // ── look ─────────────────────────────────────────────────────────────────────
 const PURPLE = '#3C3489'
@@ -280,7 +314,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
   const [elevPage, setElevPage] = useState(null)
   const [selId, setSelId] = useState(null)
   const [previews, setPreviews] = useState({})         // elevation id → dataURL
-  const [subOpts, setSubOpts] = useState({ size: 'tabloid', cover: true, onlyConfirmed: false })
+  const [subOpts, setSubOpts] = useState({ size: 'letter', cover: true, onlyConfirmed: false, elevStyle: 'drawn' })
 
   const pdfRef = useRef(null)
   const bytesRef = useRef(null)
@@ -509,7 +543,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
       }
       updateElev(e.id, () => ({
         reading: false, label: e.label || r.label, room: ROOMS.includes(r.room) ? r.room : 'other',
-        items: r.items.map(i => ({ ...i, id: uid() })), applies_to: applies,
+        items: r.items.map(i => ({ ...i, id: uid() })), applies_to: applies, runs: r.runs || [],
         appliances: r.appliances, edge_returns: r.edge_returns, notes: r.notes,
         reads_used: r.reads_used, unanimous: r.unanimous, confirmed: false, model: r.model,
       }))
@@ -526,8 +560,23 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
     setBusy('')
   }
 
+  // edits keep the drawing in step: a renamed SKU is renamed in the runs too
   function setItem(eid, itemId, fields) {
-    updateElev(eid, e => ({ items: e.items.map(i => i.id === itemId ? { ...i, ...fields, status: fields.status || 'manual' } : i), confirmed: false }))
+    updateElev(eid, e => {
+      const old = e.items.find(i => i.id === itemId)
+      let runs = e.runs
+      if (old && fields.sku !== undefined && fields.sku !== old.sku && runs?.length) {
+        runs = runs.map(r => ({ ...r, left_to_right: r.left_to_right.map(it => it.sku === String(old.sku).toUpperCase() ? { ...it, sku: fields.sku } : it) }))
+      }
+      return { items: e.items.map(i => i.id === itemId ? { ...i, ...fields, status: fields.status || 'manual' } : i), runs, confirmed: false }
+    })
+  }
+  function deleteItem(eid, itemId) {
+    updateElev(eid, e => {
+      const old = e.items.find(i => i.id === itemId)
+      const runs = (e.runs || []).map(r => ({ ...r, left_to_right: r.left_to_right.filter(it => it.sku !== String(old?.sku || '').toUpperCase()) }))
+      return { items: e.items.filter(x => x.id !== itemId), runs, confirmed: false }
+    })
   }
 
   // ── Step 5: save to job ────────────────────────────────────────────────────
@@ -600,7 +649,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
       const out = await buildSubmittalPdf({
         job: { name: job?.name || sessionName, address: job?.address || job?.project_address || job?.location || '', gc: job?.gc_name || job?.gc || job?.contractor || '' },
         elevations: els, matrix: session.matrix, counts, images,
-        opts: { size: subOpts.size, cover: subOpts.cover, preparedBy: userName, logo },
+        opts: { size: subOpts.size, cover: subOpts.cover, preparedBy: userName, logo, elevStyle: subOpts.elevStyle },
       })
       download(out, `${safeName(job?.name || sessionName)} - Cabinet Elevation Submittal.pdf`)
     } catch (e) { setErr('Submittal failed: ' + e.message) }
@@ -824,7 +873,12 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
             </div>}
             {sel && (
               <div>
-                {previews[sel.id] && <img src={previews[sel.id]} alt="crop" style={{ width: '100%', border: `0.5px solid ${BORDER}`, borderRadius: 6, marginBottom: 8 }} />}
+                {previews[sel.id] && <img src={previews[sel.id]} alt="crop" style={{ width: '100%', border: `0.5px solid ${BORDER}`, borderRadius: 6, marginBottom: 6 }} />}
+                {sel.runs?.length > 0 && <div style={{ marginBottom: 8 }}>
+                  <div style={{ ...lbl, marginBottom: 2 }}>Clean drawing (prints on the submittal)</div>
+                  <ElevationSvg runs={sel.runs} height={190} />
+                  {drawingMismatch(sel) && <div style={{ fontSize: 10.5, color: '#A32D2D', marginTop: 2 }}>Schedule was edited after the read, so the drawing may be off. Re-read to redraw. The schedule wins for counts.</div>}
+                </div>}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: 6, marginBottom: 8 }}>
                   <div><label style={lbl}>Label</label><input value={sel.label} onChange={e => updateElev(sel.id, () => ({ label: e.target.value }))} placeholder="Unit A1 Kitchen" style={{ ...inp, width: '100%' }} /></div>
                   <div><label style={lbl}>Room</label><select value={sel.room} onChange={e => updateElev(sel.id, () => ({ room: e.target.value }))} style={{ ...inp, width: '100%' }}>{ROOMS.map(r => <option key={r}>{r}</option>)}</select></div>
@@ -858,7 +912,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
                           <td><select value={isCabinetItem(it) ? 'cabinet' : (it.category === 'trim' ? 'trim' : 'filler')} onChange={e => setItem(sel.id, it.id, { category: e.target.value })} style={{ ...inp, padding: '2px 3px', fontSize: 10.5 }}>
                             <option value="cabinet">cab</option><option value="filler">filler</option><option value="trim">trim</option></select></td>
                           <td><Badge status={it.status} />{it.reads && it.status !== 'agreed' ? <span style={{ fontSize: 9.5, color: MUTED }}> {it.reads.join('/')}</span> : null}</td>
-                          <td><span style={{ cursor: 'pointer', color: '#bbb' }} onClick={() => updateElev(sel.id, e => ({ items: e.items.filter(x => x.id !== it.id), confirmed: false }))}>✕</span></td>
+                          <td><span style={{ cursor: 'pointer', color: '#bbb' }} onClick={() => deleteItem(sel.id, it.id)}>✕</span></td>
                         </tr>
                       ))}
                     </tbody>
@@ -948,12 +1002,18 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
         <div style={{ ...card, maxWidth: 640 }}>
           <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Cabinet elevation submittal PDF</div>
           <div style={{ fontSize: 12, color: MUTED, marginBottom: 14, lineHeight: 1.5 }}>
-            One page per elevation: the architect&apos;s elevation cut from the plan set, with that elevation&apos;s cabinet schedule and the unit types (and counts) it applies to. A cover page lists every unit type and the elevation index.
+            One page per elevation: a clean to-scale drawing (cabinets, door/drawer lines, SKUs, dimensions, AFF heights) with that elevation&apos;s cabinet schedule and the unit types (and counts) it applies to. Elevations read before this update have no drawing data and print the architect&apos;s crop until re-read. A cover page lists every unit type and the elevation index.
           </div>
           <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 12, marginBottom: 14 }}>
             <label>Page size&nbsp;
               <select value={subOpts.size} onChange={e => setSubOpts(o => ({ ...o, size: e.target.value }))} style={inp}>
                 <option value="tabloid">Tabloid 11×17</option><option value="letter">Letter 8.5×11</option>
+              </select></label>
+            <label>Elevation&nbsp;
+              <select value={subOpts.elevStyle} onChange={e => setSubOpts(o => ({ ...o, elevStyle: e.target.value }))} style={inp}>
+                <option value="drawn">Clean drawing (Leedo-style)</option>
+                <option value="both">Clean drawing + architect&apos;s crop</option>
+                <option value="crop">Architect&apos;s crop only</option>
               </select></label>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.cover} onChange={e => setSubOpts(o => ({ ...o, cover: e.target.checked }))} /> Cover + index</label>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.onlyConfirmed} onChange={e => setSubOpts(o => ({ ...o, onlyConfirmed: e.target.checked }))} /> Confirmed elevations only</label>

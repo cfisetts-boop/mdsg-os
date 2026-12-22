@@ -2945,7 +2945,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                     {(() => {
                       const inv = selectedJob.invoices || []
                       const cos = selectedJob.change_orders || []
-                      const contract = Number(selectedJob.os_bid_value) || Number(selectedJob.bid_value) || 0
+                      const contract = effVal(selectedJob)
                       const coApproved = cos.filter(c => c[3] === 'approved').reduce((s, c) => s + (Number(c[2]) || 0), 0)
                       const revised = contract + coApproved
                       const billed = inv.reduce((s, i) => s + (Number(i[2]) || 0), 0)
@@ -3357,7 +3357,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
           {view === 'financials' && (() => {
             const rows = jobs.filter(j => !j.is_test && ['Awarded','Shop Drawings','Ordered','Delivered','Closeout'].includes(j.stage)).map(j => {
               const inv = j.invoices || [], cos = j.change_orders || []
-              const contract = Number(j.os_bid_value) || Number(j.bid_value) || 0
+              const contract = effVal(j)
               const coA = cos.filter(c => c[3]==='approved').reduce((s,c)=>s+(Number(c[2])||0),0)
               const coP = cos.filter(c => c[3]==='pending').reduce((s,c)=>s+(Number(c[2])||0),0)
               const revised = contract + coA
@@ -3411,23 +3411,37 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                     {openInv.length > 0 && (
                       <div style={card}>
                         <div style={{ fontWeight:500, marginBottom:8 }}>Open Invoices — Chase List <span style={{ fontSize:10, color:'#999', fontWeight:400 }}>(no due date entered = net 30 from invoice date)</span></div>
-                        <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr 0.9fr 0.9fr 1fr 1fr 0.8fr 1fr', gap:6, fontSize:12 }}>
-                          {['JOB', 'INV / APP #', 'SENT', 'DUE', 'AMOUNT', 'COST $', 'GM', 'STATUS'].map(h => <div key={h} style={{ fontWeight:600, color:'#888', fontSize:10 }}>{h}</div>)}
-                          {openInv.map((x, i) => {
-                            const gmX = x.amt > 0 && Number(x.cost) > 0 ? (1 - Number(x.cost) / x.amt) * 100 : null
-                            return (
-                            <React.Fragment key={i}>
-                              <div onClick={()=>{ setSelectedJob(x.j); setView('job-detail') }} style={{ fontWeight:600, cursor:'pointer', color:'#1B5EA6' }}>{x.j.name}</div>
-                              <div>{x.num}</div>
-                              <div style={{ color:'#888' }}>{fmtD(x.date)}</div>
-                              <div style={{ color: x.od > 0 ? '#A32D2D' : '#555', fontWeight: x.od > 0 ? 700 : 400 }}>{fmtD(x.due)}</div>
-                              <div style={{ fontWeight:600 }}>{fmt(x.amt)}</div>
-                              <div><input type="number" placeholder="cost $" defaultValue={x.cost} onBlur={async e=>{ const val = e.target.value === '' ? '' : Number(e.target.value); if (val === x.cost) return; const nv = (x.j.invoices || []).map((r2, k) => k === x.idx ? [r2[0], r2[1], r2[2], r2[3], r2[4] || '', r2[5] || '', val] : r2); const { error } = await supabase.from('jobs').update({ invoices: nv }).eq('id', x.j.id); if (error) alert('SAVE FAILED: ' + error.message); else loadJobs() }} style={{ width:'100%', maxWidth:90, padding:'2px 6px', border:'0.5px solid #ddd', borderRadius:5, fontSize:11, textAlign:'right' }}/></div>
-                              <div style={{ fontSize:10.5, fontWeight:600, color: gmX !== null ? (gmX < 15 ? '#A32D2D' : '#2D7A3A') : '#ccc' }}>{gmX !== null ? gmX.toFixed(1) + '%' : '—'}</div>
-                              <div>{x.od > 0 ? <span style={{ fontSize:10, fontWeight:700, color:'#fff', background:'#A32D2D', borderRadius:10, padding:'2px 8px' }}>{x.od}d OVERDUE</span> : <span style={{ fontSize:10, fontWeight:600, color:'#2D7A3A' }}>current</span>}</div>
-                            </React.Fragment>
-                          )})}
-                        </div>
+                        {(() => {
+                          const groups = []
+                          openInv.forEach(x => { let g = groups.find(g2 => g2.j.id === x.j.id); if (!g) { g = { j: x.j, items: [] }; groups.push(g) } g.items.push(x) })
+                          groups.forEach(g => { g.total = g.items.reduce((s, x) => s + x.amt, 0); g.maxOd = Math.max(...g.items.map(x => x.od)) })
+                          groups.sort((a, b) => b.maxOd - a.maxOd || b.total - a.total)
+                          return groups.map(g => (
+                            <div key={g.j.id} style={{ marginBottom:14 }}>
+                              <div style={{ display:'flex', alignItems:'center', gap:8, padding:'5px 8px', background:'#F4F4F8', borderRadius:7, marginBottom:5 }}>
+                                <span onClick={()=>{ setSelectedJob(g.j); setView('job-detail') }} style={{ fontWeight:700, fontSize:12.5, cursor:'pointer', color:'#1B5EA6' }}>{g.j.name}</span>
+                                <span style={{ fontSize:11, color:'#888' }}>{g.items.length} open · {fmt(g.total)}</span>
+                                {g.maxOd > 0 && <span style={{ fontSize:9.5, fontWeight:700, color:'#fff', background:'#A32D2D', borderRadius:10, padding:'1px 7px' }}>{g.maxOd}d OVERDUE</span>}
+                              </div>
+                              <div style={{ display:'grid', gridTemplateColumns:'1fr 0.9fr 0.9fr 1fr 1fr 0.8fr 1fr', gap:6, fontSize:12, paddingLeft:8 }}>
+                                {['INV / APP #', 'SENT', 'DUE', 'AMOUNT', 'COST $', 'GM', 'STATUS'].map(h => <div key={h} style={{ fontWeight:600, color:'#888', fontSize:10 }}>{h}</div>)}
+                                {g.items.map((x, i) => {
+                                  const gmX = x.amt > 0 && Number(x.cost) > 0 ? (1 - Number(x.cost) / x.amt) * 100 : null
+                                  return (
+                                  <React.Fragment key={i}>
+                                    <div style={{ fontWeight:600 }}>{x.num}</div>
+                                    <div style={{ color:'#888' }}>{fmtD(x.date)}</div>
+                                    <div style={{ color: x.od > 0 ? '#A32D2D' : '#555', fontWeight: x.od > 0 ? 700 : 400 }}>{fmtD(x.due)}</div>
+                                    <div style={{ fontWeight:600 }}>{fmt(x.amt)}</div>
+                                    <div><input type="number" placeholder="cost $" defaultValue={x.cost} onBlur={async e=>{ const val = e.target.value === '' ? '' : Number(e.target.value); if (val === x.cost) return; const nv = (x.j.invoices || []).map((r2, k) => k === x.idx ? [r2[0], r2[1], r2[2], r2[3], r2[4] || '', r2[5] || '', val] : r2); const { error } = await supabase.from('jobs').update({ invoices: nv }).eq('id', x.j.id); if (error) alert('SAVE FAILED: ' + error.message); else loadJobs() }} style={{ width:'100%', maxWidth:90, padding:'2px 6px', border:'0.5px solid #ddd', borderRadius:5, fontSize:11, textAlign:'right' }}/></div>
+                                    <div style={{ fontSize:10.5, fontWeight:600, color: gmX !== null ? (gmX < 15 ? '#A32D2D' : '#2D7A3A') : '#ccc' }}>{gmX !== null ? gmX.toFixed(1) + '%' : '—'}</div>
+                                    <div>{x.od > 0 ? <span style={{ fontSize:10, fontWeight:700, color:'#fff', background:'#A32D2D', borderRadius:10, padding:'2px 8px' }}>{x.od}d OVERDUE</span> : <span style={{ fontSize:10, fontWeight:600, color:'#2D7A3A' }}>current</span>}</div>
+                                  </React.Fragment>
+                                )})}
+                              </div>
+                            </div>
+                          ))
+                        })()}
                       </div>
                     )}
                     {(() => {
