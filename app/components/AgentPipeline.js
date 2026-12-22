@@ -226,24 +226,51 @@ export default function AgentPipeline({ jobs = [], onComplete }) {
     setExcelImporting(false)
   }
 
+  // Files over the Vercel body cap go to storage; the routes read them from there
+  async function fdWithStorage(fd, fileList) {
+    let tot = 0
+    for (const f of fileList) {
+      if (f.size > 3000000 || tot + f.size > 3500000) {
+        const sp = `takeoff-tmp/${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${f.name.replace(/[^a-z0-9.]/gi, '_')}`
+        const { error: upErr } = await supabase.storage.from('job-files').upload(sp, f, { upsert: true })
+        if (upErr) throw new Error('Storage upload failed: ' + upErr.message)
+        fd.append('storagePaths', sp)
+      } else { fd.append('files', f); tot += f.size }
+    }
+  }
+
   async function runClassify() {
     if (!files.length) return alert('Upload a plan set PDF first')
     setRunning('classify')
     const stop = startProgress('classify')
     try {
-      const base64 = await new Promise((res, rej) => {
-        const r = new FileReader()
-        r.onload = () => res(r.result.split(',')[1])
-        r.onerror = rej
-        r.readAsDataURL(files[0])
-      })
+      const f0 = files[0]
+      let body
+      if (f0.size > 3500000) {
+        // Vercel rejects request bodies over ~4.5MB — big plan sets go to storage
+        // first and the route reads them from there
+        const sp = `takeoff-tmp/${Date.now()}_${f0.name.replace(/[^a-z0-9.]/gi, '_')}`
+        const { error: upErr } = await supabase.storage.from('job-files').upload(sp, f0, { upsert: true })
+        if (upErr) throw new Error('Plan upload to storage failed: ' + upErr.message)
+        body = { storagePath: sp }
+      } else {
+        const base64 = await new Promise((res, rej) => {
+          const r = new FileReader()
+          r.onload = () => res(r.result.split(',')[1])
+          r.onerror = rej
+          r.readAsDataURL(f0)
+        })
+        body = { pdfBase64: base64 }
+      }
       const response = await fetch('/api/takeoff/classify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pdfBase64: base64 }),
+        body: JSON.stringify(body),
       })
       stop()
-      const data = await response.json()
+      const respText = await response.text()
+      let data
+      try { data = JSON.parse(respText) } catch { throw new Error('Server said: ' + respText.slice(0, 140)) }
       if (data.success) {
         setClassifyData(data)
         setComplete('classify')
@@ -268,9 +295,11 @@ export default function AgentPipeline({ jobs = [], onComplete }) {
     setMatrixLoading(true)
     try {
       const fd = new FormData()
-      matrixFiles.forEach(f => fd.append('files', f))
-      const res = await fetch('/api/takeoff/matrix', { method: 'POST', body: fd, signal: AbortSignal.timeout(120000) })
-      const result = await res.json()
+      await fdWithStorage(fd, matrixFiles)
+      const res = await fetch('/api/takeoff/matrix', { method: 'POST', body: fd, signal: AbortSignal.timeout(300000) })
+      const __mt = await res.text()
+      let result
+      try { result = JSON.parse(__mt) } catch { throw new Error('Server said: ' + __mt.slice(0, 140)) }
       if (result.success) setMatrixData(result.units)
       else alert('Matrix extraction failed: ' + (result.error || 'Unknown'))
     } catch (err) { alert('Error: ' + err.message) }
@@ -294,14 +323,15 @@ export default function AgentPipeline({ jobs = [], onComplete }) {
     fd.append('specs', specs)
     if (matrixData?.length) fd.append('unitMatrix', JSON.stringify(matrixData))
     if (classifyData)       fd.append('classificationData', JSON.stringify(classifyData))
-    shopFiles.forEach(f => fd.append('files', f))
-    files.forEach(f => fd.append('files', f))
+    await fdWithStorage(fd, [...shopFiles, ...files])
     const timeout = setTimeout(() => abortRef.current?.abort(), 600000)
     try {
       const res = await fetch('/api/takeoff', { method: 'POST', body: fd, signal: abortRef.current.signal })
       clearTimeout(timeout)
       stop()
-      const result = await res.json()
+      const __xt = await res.text()
+      let result
+      try { result = JSON.parse(__xt) } catch { throw new Error('Server said: ' + __xt.slice(0, 140)) }
       if (result.success) {
         // Merge matrix unit types into result — ensures all units appear even if AI missed some
         const extractedUts = result.data.unit_types || []

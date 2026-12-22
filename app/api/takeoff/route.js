@@ -4,7 +4,7 @@ import { PDFDocument } from 'pdf-lib'
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
-import { APPLIANCE_RE } from '@/lib/skuRules'
+const APPLIANCE_RE = /^(DISH|DW|DISW|RANGE|REF[LR0-9]?|MICRO|OTR|APPLI|WASH|DRYER|OVEN|HOOD|VENT)/i
 function stripAppliances(data) {
   if (!data?.unit_types) return data
   return {
@@ -224,15 +224,28 @@ function isImageFile(file) {
   return file.type?.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp)$/i.test(file.name || '')
 }
 
+export const maxDuration = 300
+
 export async function POST(request) {
   try {
-    const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
+    const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
     const formData = await request.formData()
     const jobId = formData.get('jobId')
     const specs = formData.get('specs') || ''
     const unitMatrixRaw = formData.get('unitMatrix')
     const unitMatrix = unitMatrixRaw ? JSON.parse(unitMatrixRaw) : null
     const files = formData.getAll('files')
+    // Big files arrive as storage paths (Vercel caps request bodies at ~4.5MB)
+    // — pull them from storage and wrap them to look like uploaded files
+    const __sps = formData.getAll('storagePaths').filter(Boolean)
+    for (const sp of __sps) {
+      const { data: __fd2, error: __dl2 } = await supabase.storage.from('job-files').download(sp)
+      if (__dl2 || !__fd2) return Response.json({ error: 'Could not read uploaded file from storage: ' + (__dl2?.message || sp) }, { status: 400 })
+      const __ab = await __fd2.arrayBuffer()
+      const __nm = String(sp).split('/').pop() || 'upload.pdf'
+      files.push({ name: __nm, type: __nm.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/' + __nm.split('.').pop().toLowerCase(), size: __ab.byteLength, arrayBuffer: async () => __ab })
+    }
+
 
     if (!files || files.length === 0) return Response.json({ error: 'No files uploaded' }, { status: 400 })
 
