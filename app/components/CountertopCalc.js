@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { createClient } from '@supabase/supabase-js'
 import { runAreaIn, runLF, runSinks, runKind, projectLayout } from '@/lib/ctLayout'
 import { buildCountertopLayoutPdf } from '@/lib/ctLayoutPdf'
@@ -108,9 +108,10 @@ function RunLayoutRow({ run, section, onSet }) {
   )
 }
 
-export default function CountertopCalc({ jobs }) {
+export default function CountertopCalc({ jobs, initialJobId = '' }) {
   const [stage,         setStage]         = useState(1)
-  const [selectedJobId, setSelectedJobId] = useState('')
+  const [selectedJobId, setSelectedJobId] = useState(initialJobId || '')
+  useEffect(() => { if (initialJobId) setSelectedJobId(initialJobId) }, [initialJobId])
   const [files,         setFiles]         = useState([])
   const [extracting,    setExtracting]    = useState(false)
   const [unitTypes,     setUnitTypes]     = useState([])
@@ -469,6 +470,7 @@ export default function CountertopCalc({ jobs }) {
       materialSF: t.materialSF,
       totalLF:   t.totalLF,
       unitTypes,
+      layoutCfg: { ...layoutCfg, thickness: propConfig.thickness, edge: propConfig.edge },
       savedAt:   new Date().toISOString(),
     }
     await supabase.from('activity_log').insert({
