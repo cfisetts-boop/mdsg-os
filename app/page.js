@@ -8,6 +8,7 @@ import { calculateHardware, getSection, isAppliance } from '@/lib/hardwareUtils'
 import AgentPipeline from './components/AgentPipeline'
 import AgentPortal from './components/AgentPortal'
 import { buildCountertopLayoutPdf } from '@/lib/ctLayoutPdf'
+import { computeCounts as portalCounts } from '@/lib/portalCount'
 
 
 // Merge duplicate unit_type rows — same name (accent-normalized) collapses into one,
@@ -495,6 +496,8 @@ export default function Home() {
   const [ctQuoteUploading,  setCtQuoteUploading]  = useState(false)
   const [ctQuoteResult,     setCtQuoteResult]     = useState(null)
   const [ctJumpJobId,       setCtJumpJobId]       = useState('')
+  const [portalOpenReq,     setPortalOpenReq]     = useState(null)     // { jobId, sessionId, nonce } → opens the Agent Portal
+  const [portalSessions,    setPortalSessions]    = useState(null)     // this job's saved Agent Portal takeoffs
   const [ctLayoutBusy,      setCtLayoutBusy]      = useState(false)
   const [ctMarkup,          setCtMarkup]          = useState(1.25)
   const [ctIncludeCabinets, setCtIncludeCabinets] = useState(true)
@@ -613,6 +616,14 @@ export default function Home() {
       setConfirmDelete(false)
       setCtSavedData(null)
       setCtQuoteResult(null)
+      setPortalSessions(null)
+      supabase.from('takeoff_portal_sessions').select('id,name,file_name,updated_at,created_by,data').eq('job_id', String(selectedJob.id)).order('updated_at', { ascending: false })
+        .then(({ data, error }) => setPortalSessions(error ? [] : (data || []).map(s => {
+          const k = portalCounts(s.data || {})
+          return { id: s.id, name: s.name, file_name: s.file_name, updated_at: s.updated_at, created_by: s.created_by,
+            elevations: (s.data?.elevations || []).length, confirmed: (s.data?.elevations || []).filter(e => e.confirmed).length,
+            types: k.rows.length, units: k.grandUnits, cabinets: k.grandCabs, hasPlan: !!s.data?.planPath }
+        })))
       setShipments([])
       setShowShipmentForm(false)
       loadJobShipments(selectedJob.id)
@@ -2576,6 +2587,32 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                     </>)}
                   </div>
 
+                  {/* ── Agent Portal takeoffs for this job ───────────────────────── */}
+                  {!isOutsideSales && (
+                  <div style={card}>
+                    <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom: isCol('ap') ? 0 : 10 }}>
+                      <div style={{ fontWeight:500 }}><Chevron k="ap"/>🧭 Agent Portal Takeoffs</div>
+                      <button onClick={() => { setPortalOpenReq({ jobId: selectedJob.id, sessionId: null, nonce: Date.now() }); setView('agent-portal') }} style={{ padding:'4px 12px', fontSize:11, background:'#3C3489', color:'#fff', border:'none', borderRadius:6, cursor:'pointer', fontWeight:500 }}>+ New takeoff</button>
+                    </div>
+                    {!isCol('ap') && (<>
+                      {portalSessions === null && <div style={{ fontSize:12, color:'#888' }}>Loading…</div>}
+                      {portalSessions && !portalSessions.length && <div style={{ fontSize:12, color:'#888' }}>No Agent Portal takeoff for this job yet. Click + New takeoff to upload the plan set.</div>}
+                      {(portalSessions || []).map(s => (
+                        <div key={s.id} style={{ display:'flex', alignItems:'center', gap:12, padding:'8px 0', borderTop:'0.5px solid #eee', fontSize:12 }}>
+                          <div style={{ flex:1, minWidth:0 }}>
+                            <div style={{ fontWeight:600 }}>{s.name || 'Takeoff'}</div>
+                            <div style={{ fontSize:11, color:'#888' }}>
+                              {s.types} unit types · {s.units} units · <b style={{ color:'#222' }}>{(s.cabinets || 0).toLocaleString()} cabinets</b> · {s.confirmed}/{s.elevations} elevations confirmed
+                              {s.hasPlan ? ' · plan set saved' : ''} · updated {new Date(s.updated_at).toLocaleDateString()}{s.created_by ? ` by ${s.created_by}` : ''}
+                            </div>
+                          </div>
+                          <button onClick={() => { setPortalOpenReq({ jobId: selectedJob.id, sessionId: s.id, nonce: Date.now() }); setView('agent-portal') }} style={{ padding:'5px 12px', fontSize:11, background:'#fff', color:'#3C3489', border:'1px solid #3C3489', borderRadius:6, cursor:'pointer', fontWeight:600, whiteSpace:'nowrap' }}>Open in Agent Portal →</button>
+                        </div>
+                      ))}
+                    </>)}
+                  </div>
+                  )}
+
                                     {/* ── Cab List ───────────────────────────────────────── */}
                   {!HIDE_LEGACY_PRICING && (
 <div style={card}>
@@ -3924,7 +3961,7 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
 
           {/* AGENT PORTAL — plans → pages → matrix → elevations → count → submittals (always mounted so work survives navigation) */}
           <div style={{ display: view === 'agent-portal' ? 'block' : 'none' }}>
-            <AgentPortal jobs={jobs} userName={authProfile?.name || ''} onComplete={() => { loadJobs() }} />
+            <AgentPortal jobs={jobs} userName={authProfile?.name || ''} onComplete={() => { loadJobs() }} openRequest={portalOpenReq} />
           </div>
 
           {/* COUNTERTOP TAKEOFF — runs, AI layout from unit plan, Save to Job, Countertop Layout PDF */}

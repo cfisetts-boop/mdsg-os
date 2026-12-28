@@ -370,8 +370,9 @@ function Badge({ status }) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
+export default function AgentPortal({ jobs = [], userName = '', onComplete, openRequest = null }) {
   const [step, setStep] = useState(0)
+  const [planState, setPlanState] = useState('')       // '', 'uploading', 'saved', 'failed:<msg>', 'loading'
   const [jobId, setJobId] = useState('')
   const [sessionId, setSessionId] = useState(null)
   const [sessionName, setSessionName] = useState('')
@@ -395,6 +396,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
 
   const pdfRef = useRef(null)
   const bytesRef = useRef(null)
+  const fileRef = useRef(null)
   const stopRef = useRef(false)
   const job = jobs.find(j => String(j.id) === String(jobId))
 
@@ -430,9 +432,33 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
     if (error) return setErr(error.message)
     setSession({ ...emptySession(), ...(data.data || {}) })
     setSessionName(data.name || ''); setSessionId(data.id)
+    if (data.data?.planPath && !fileInfo) loadPlanFromJob(data.data.planPath, data.data.planName)
     if (fileInfo && data.page_count && fileInfo.pages !== data.page_count)
       setErr(`Heads up: this saved takeoff was made on a ${data.page_count}-page plan set but the open PDF has ${fileInfo.pages} pages.`)
   }
+
+  // Opened from a job page: select that job and load its takeoff (or start a new one)
+  useEffect(() => {
+    if (!openRequest?.jobId) return
+    ;(async () => {
+      setErr(''); setJobId(String(openRequest.jobId)); setSelId(null)
+      if (openRequest.sessionId) {
+        const { data, error } = await supabase.from('takeoff_portal_sessions').select('*').eq('id', openRequest.sessionId).single()
+        if (error) { setErr(error.message); return }
+        const d = { ...emptySession(), ...(data.data || {}) }
+        setSession(d); setSessionName(data.name || ''); setSessionId(data.id)
+        setStep(d.elevations.length ? 4 : Object.keys(d.pages).length ? 1 : 0)
+        if (d.planPath && (!fileInfo || fileInfo.name !== d.planName)) loadPlanFromJob(d.planPath, d.planName)
+      } else {
+        setSession(emptySession()); setSessionId(null); setSessionName(''); setStep(0); setPlanState('')
+      }
+    })()
+  }, [openRequest?.nonce]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // PDF opened before the job was picked: save it with the job once one is chosen
+  useEffect(() => {
+    if (jobId && fileRef.current && !session.planPath && planState === '') uploadPlan(fileRef.current, jobId)
+  }, [jobId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveTimer = useRef(null)
   const saveNow = useCallback(async (opts = {}) => {
@@ -462,13 +488,34 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
   }, [session]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── open plan PDF ──────────────────────────────────────────────────────────
-  async function openPdf(file) {
+  // Keep the plan set with the job (Supabase Storage bucket "plan-sets") so the
+  // takeoff can be reopened from the job page without finding the PDF again.
+  async function uploadPlan(file, jid) {
+    if (!jid || !file) return
+    setPlanState('uploading')
+    const path = `${jid}/${Date.now()}-${String(file.name || 'plans.pdf').replace(/[^\w.-]+/g, '_')}`
+    const { error } = await supabase.storage.from('plan-sets').upload(path, file, { contentType: 'application/pdf', upsert: true })
+    if (error) { setPlanState('failed:' + (/exceeded|too large|size/i.test(error.message) ? 'file is bigger than the Supabase upload limit' : error.message)); return }
+    setPlanState('saved')
+    setSession(s => ({ ...s, planPath: path, planName: file.name, planSize: file.size }))
+  }
+  async function loadPlanFromJob(path, name) {
+    setPlanState('loading'); setBusy('Loading the plan set saved with this job…')
+    const { data, error } = await supabase.storage.from('plan-sets').download(path)
+    setBusy('')
+    if (error || !data) { setPlanState('failed:' + (error?.message || 'not found')); return }
+    await openPdf(new File([data], name || 'plans.pdf', { type: 'application/pdf' }), { fromJob: true })
+    setPlanState('saved')
+  }
+
+  async function openPdf(file, opts = {}) {
     if (!file) return
     setErr(''); setBusy('Opening plan set…')
     try {
       const lib = await loadPdfjs()
       const buf = new Uint8Array(await file.arrayBuffer())
       bytesRef.current = buf
+      fileRef.current = file
       if (pdfRef.current) { try { await pdfRef.current.destroy() } catch {} }
       const pdf = await lib.getDocument({ data: buf.slice() }).promise   // copy: pdf.js detaches its buffer
       pdfRef.current = pdf
@@ -477,7 +524,8 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
       if (!sessionName) setSessionName(job?.name || file.name.replace(/\.pdf$/i, ''))
       setBusy('')
       // if a saved takeoff is loaded, just rebuild thumbnails (no AI)
-      if (Object.keys(session.pages).length) renderThumbsOnly()
+      if (Object.keys(session.pages).length || opts.fromJob) renderThumbsOnly()
+      if (!opts.fromJob && jobId) uploadPlan(file, jobId)
     } catch (e) { setBusy(''); setErr('Could not open PDF: ' + e.message) }
   }
 
@@ -703,7 +751,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
   // ── Step 6: submittal PDF ──────────────────────────────────────────────────
   async function makeSubmittal() {
     const pdf = pdfRef.current
-    if (!pdf) return setErr('Open the plan set PDF first — the elevation images come from it.')
+    if (!pdf && subOpts.elevStyle !== 'drawn') return setErr('Open the plan set PDF first — the architect crops come from it (or pick "Clean drawing").')
     const roomOrder = { kitchen: 0, bath: 1, laundry: 2, amenity: 3, other: 4 }
     const typeOrder = new Map(session.matrix.map((m, i) => [normName(m.name), i]))
     const firstType = e => Math.min(...(e.applies_to || []).map(a => typeOrder.get(normName(a)) ?? 999), 999)
@@ -714,7 +762,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
     setErr('')
     try {
       const images = {}
-      for (let i = 0; i < els.length; i++) {
+      for (let i = 0; pdf && i < els.length; i++) {
         setBusy(`Rendering elevation ${i + 1} of ${els.length}…`)
         const page = await pdf.getPage(els[i].page)
         const c = await renderRegion(page, els[i].rect, 2600)
@@ -784,6 +832,10 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
               <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>Any size. Nothing is uploaded except the small crops the AI reads.</div>
               <input type="file" accept="application/pdf,.pdf" style={{ display: 'none' }} onChange={e => openPdf(e.target.files?.[0])} />
             </label>
+            {planState && <div style={{ fontSize: 11, marginTop: 8, color: planState.startsWith('failed') ? '#A32D2D' : '#1d6b35' }}>
+              {planState === 'uploading' ? '⏳ Saving the plan set with this job…' : planState === 'loading' ? '⏳ Loading the plan set saved with this job…' : planState === 'saved' ? '✓ Plan set saved with this job (reopens from the job page)' : `Plan set not saved with the job: ${planState.slice(7)}. The takeoff still saves; you'll re-open the PDF next time.`}
+            </div>}
+            {!jobId && fileInfo && <div style={{ fontSize: 11, marginTop: 8, color: MUTED }}>Pick the job first so the plan set is saved with it.</div>}
             {pdfReady && <button style={{ ...btn(true), marginTop: 12 }} onClick={() => setStep(1)}>Next: find pages →</button>}
           </div>
           <div style={card}>
@@ -1103,8 +1155,8 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
             {session.elevations.filter(e => e.items?.length && (!subOpts.onlyConfirmed || e.confirmed)).length} elevations will print.
             {counts.unconfirmed.length > 0 && !subOpts.onlyConfirmed && <span style={{ color: '#A32D2D' }}> Unconfirmed pages are stamped DRAFT.</span>}
           </div>
-          <button style={btn(true, !pdfReady || !!busy)} disabled={!pdfReady || !!busy} onClick={makeSubmittal}>⬇ Build submittal PDF</button>
-          {!pdfReady && <div style={{ fontSize: 11, color: '#A32D2D', marginTop: 8 }}>Re-open the plan PDF in Setup — the elevation images are cut from it.</div>}
+          <button style={btn(true, (!pdfReady && subOpts.elevStyle !== 'drawn') || !!busy)} disabled={(!pdfReady && subOpts.elevStyle !== 'drawn') || !!busy} onClick={makeSubmittal}>⬇ Build submittal PDF</button>
+          {!pdfReady && subOpts.elevStyle !== 'drawn' && <div style={{ fontSize: 11, color: '#A32D2D', marginTop: 8 }}>The architect crops are cut from the plan PDF: open it in Setup, or choose &quot;Clean drawing&quot;.</div>}
         </div>
       )}
     </div>
