@@ -172,8 +172,13 @@ TASK: list everything shown in FRONT VIEW, run by run, LEFT TO RIGHT, with its W
 so the elevation can be redrawn to scale. Use two runs: "wall" (upper level) and "base" (floor level).
 - Each run must cover the FULL elevation width from left to right. Appliances and open spaces take up width too:
   put them in the run as items (category "appliance" e.g. {"sku":"FRIDGE","width":36}, {"sku":"DW","width":24}, {"sku":"RANGE","width":30},
-  over-range microwave goes in the WALL run {"sku":"OTR MICRO","width":30,"category":"appliance"}),
+  an over-range microwave or hood hangs UNDER the wall cabinet above the range: list it in the WALL run immediately AFTER that wall cabinet,
+  with the SAME width and "stacked": true — it takes NO extra width ({"sku":"OTR MICRO","width":30,"category":"appliance","stacked":true}),
   and empty wall / open space as {"sku":"GAP","width":N,"category":"gap"}.
+- ORDER CHECK: the dimension string under the elevation lists the widths left to right (e.g. 24" | 33" | 24" | 30" | 15" | 33").
+  Match each item to its dimension segment in that order. The sink base sits under the faucet / window; the dishwasher (24", no door
+  pulls or toe kick, usually beside the sink) and a 24" base cabinet look alike — use the faucet, hinge lines and drawer lines to tell them apart.
+- The wall run and base run should add up to the SAME overall length. If they don't, re-check before answering.
 - Tall cabinets (pantry / utility UC, P, T) go in the BASE run; put a GAP of the same width in the wall run above them.
 - Wall cabinets that are NOT top-aligned at 96" AFF (e.g. stacked to the ceiling over a range or fridge) get "top_aff".
 - Fillers and base/return panels get their real width (e.g. 3, 1.5).
@@ -196,7 +201,7 @@ RULES
 
 Return ONLY JSON:
 {"label":"Unit A1 Kitchen","room":"kitchen","unit_types_shown":["A1"],
- "runs":[{"level":"wall","left_to_right":[{"sku":"W3624X24","width":36,"desc":"Wall 36x24 over fridge","category":"cabinet","confidence":"high"},{"sku":"W2442","width":24,"desc":"Wall 24x42","category":"cabinet","confidence":"high"},{"sku":"W3030","width":30,"top_aff":108,"desc":"Wall 30x30","category":"cabinet","confidence":"high"},{"sku":"OTR MICRO","width":30,"category":"appliance"}]},
+ "runs":[{"level":"wall","left_to_right":[{"sku":"W3624X24","width":36,"desc":"Wall 36x24 over fridge","category":"cabinet","confidence":"high"},{"sku":"W2442","width":24,"desc":"Wall 24x42","category":"cabinet","confidence":"high"},{"sku":"W3018","width":30,"desc":"Wall 30x18 over range","category":"cabinet","confidence":"high"},{"sku":"OTR MICRO","width":30,"category":"appliance","stacked":true},{"sku":"W1536","width":15,"desc":"Wall 15x36","category":"cabinet","confidence":"high"}]},
          {"level":"base","left_to_right":[{"sku":"FRIDGE","width":36,"category":"appliance"},{"sku":"BRP1.5S","width":1.5,"category":"filler"},{"sku":"DW","width":24,"category":"appliance"},{"sku":"SB33","width":33,"desc":"Sink base 33","category":"cabinet","confidence":"high"}]}],
  "appliances":["range 30","dishwasher"],"edge_returns":[],"notes":""}
 room must be one of: kitchen, bath, laundry, amenity, other.`
@@ -268,7 +273,7 @@ async function readElevation(body) {
     left_to_right: (r.left_to_right || []).filter(it => it && it.sku).map(it => {
       const sku = normSku(it.sku) || 'GAP'
       return { sku, width: Number(it.width) || null, category: categoryOf(sku, it.category),
-        ...(it.top_aff ? { top_aff: Number(it.top_aff) } : {}), ...(it.height ? { height: Number(it.height) } : {}) }
+        ...(it.top_aff ? { top_aff: Number(it.top_aff) } : {}), ...(it.height ? { height: Number(it.height) } : {}), ...(it.stacked ? { stacked: true } : {}) }
     }),
   })).filter(r => r.left_to_right.length)
   const base = parsed[0]

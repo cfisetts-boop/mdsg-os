@@ -11,7 +11,7 @@ import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { computeCounts, relatedTypeNames, hingeFromSku, normName, isCabinetItem, elevationTotals } from '@/lib/portalCount'
 import { buildPacketPdf, buildSubmittalPdf } from '@/lib/portalPdf'
-import { layoutElevation, runsCabinetCount } from '@/lib/elevationLayout'
+import { layoutElevation, runsCabinetCount, runsMismatch } from '@/lib/elevationLayout'
 
 // Clean to-scale elevation (same drawing that prints on the submittal)
 const SVG_TEXT = { big: 3.1, mid: 2.3, small: 2.0, tiny: 1.6 }
@@ -37,6 +37,83 @@ function ElevationSvg({ runs, height = 230 }) {
     </svg>
   )
 }
+// ── Drawing editor: reorder / resize / add / remove items in each run ──────
+const CAT_COLORS = { cabinet: '#FFFDF4', filler: '#EDEBE6', trim: '#EDEBE6', appliance: '#E9E7F6', gap: '#fff' }
+function RunEditor({ runs, onChange }) {
+  const [sel, setSel] = useState(null)          // { r, i }
+  const [add, setAdd] = useState({ sku: '', width: '', category: 'cabinet' })
+  const list = runs || []
+  const set = fn => { const next = list.map(r => ({ ...r, left_to_right: [...r.left_to_right] })); fn(next); onChange(next.filter(r => r.left_to_right.length || r.level)) }
+  const move = (r, i, d) => set(n => { const a = n[r].left_to_right, j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; setSel({ r, i: j }) })
+  const del = (r, i) => set(n => { n[r].left_to_right.splice(i, 1); setSel(null) })
+  const upd = (r, i, f) => set(n => { n[r].left_to_right[i] = { ...n[r].left_to_right[i], ...f } })
+  const insert = r => {
+    if (!add.sku.trim()) return
+    const item = { sku: add.sku.trim().toUpperCase(), width: Number(add.width) || null, category: add.category, ...(add.category === 'appliance' && /MIC|OTR|HOOD/i.test(add.sku) ? { stacked: true } : {}) }
+    set(n => { const at = sel && sel.r === r ? sel.i + 1 : n[r].left_to_right.length; n[r].left_to_right.splice(at, 0, item) })
+    setAdd({ sku: '', width: '', category: 'cabinet' })
+  }
+  const ensure = level => { if (!list.some(r => r.level === level)) onChange([...list, { level, left_to_right: [] }]) }
+  const mm = runsMismatch(list)
+  const chip = { fontSize: 10.5, padding: '2px 4px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }
+  const tiny = { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 10, padding: '0 2px', color: '#555' }
+  return (
+    <div style={{ marginTop: 6, padding: 8, border: `0.5px solid ${BORDER}`, borderRadius: 6, background: '#fafaf8' }}>
+      <div style={{ fontSize: 10, color: MUTED, marginBottom: 4 }}>EDIT DRAWING: click an item, use ◀ ▶ to move it, change its width, ✕ to remove. Wall run = uppers, base run = floor level.</div>
+      {mm && <div style={{ fontSize: 10.5, color: '#A32D2D', marginBottom: 4 }}>Wall run is {mm.wall}&quot; but base run is {mm.base}&quot;. Something is probably out of place.</div>}
+      {['wall', 'base'].map(level => {
+        const idxs = list.map((r, ri) => ({ r, ri })).filter(x => (x.r.level === 'wall') === (level === 'wall'))
+        return (
+          <div key={level} style={{ marginBottom: 6 }}>
+            <div style={{ fontSize: 9.5, fontWeight: 700, color: '#555', marginBottom: 2 }}>{level === 'wall' ? 'WALL RUN (left → right)' : 'BASE RUN (left → right)'}
+              {!idxs.length && <button style={{ ...tiny, color: PURPLE }} onClick={() => ensure(level)}>+ add run</button>}</div>
+            {idxs.map(({ r, ri }) => (
+              <div key={ri} style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                {r.left_to_right.map((it, i) => {
+                  const on = sel && sel.r === ri && sel.i === i
+                  return (
+                    <span key={i} onClick={() => setSel({ r: ri, i })} style={{ ...chip, background: CAT_COLORS[it.category] || '#fff', borderColor: on ? '#e11d48' : '#bbb', borderWidth: on ? 1.5 : 0.5, borderStyle: it.category === 'gap' ? 'dashed' : 'solid' }}>
+                      {on && <button style={tiny} onClick={e => { e.stopPropagation(); move(ri, i, -1) }}>◀</button>}
+                      <b style={{ fontFamily: 'monospace' }}>{it.sku}</b>
+                      {on
+                        ? <input type="number" value={it.width || ''} onClick={e => e.stopPropagation()} onChange={e => upd(ri, i, { width: Number(e.target.value) || null })} style={{ width: 42, fontSize: 10, padding: '0 2px' }} />
+                        : <span style={{ color: MUTED }}>{it.width ? it.width + '"' : ''}{it.stacked ? ' ↓' : ''}</span>}
+                      {on && <button style={tiny} onClick={e => { e.stopPropagation(); move(ri, i, 1) }}>▶</button>}
+                      {on && <button style={{ ...tiny, color: '#A32D2D' }} onClick={e => { e.stopPropagation(); del(ri, i) }}>✕</button>}
+                    </span>
+                  )
+                })}
+                <span style={{ display: 'inline-flex', gap: 2, alignItems: 'center' }}>
+                  <input placeholder="SKU" value={add.sku} onFocus={() => { if (!sel || sel.r !== ri) setSel({ r: ri, i: r.left_to_right.length - 1 }) }} onChange={e => setAdd(a => ({ ...a, sku: e.target.value }))} style={{ width: 70, fontSize: 10, padding: '1px 3px' }} />
+                  <input placeholder='w"' type="number" value={add.width} onChange={e => setAdd(a => ({ ...a, width: e.target.value }))} style={{ width: 38, fontSize: 10, padding: '1px 3px' }} />
+                  <select value={add.category} onChange={e => setAdd(a => ({ ...a, category: e.target.value }))} style={{ fontSize: 10 }}>
+                    <option value="cabinet">cab</option><option value="appliance">appl.</option><option value="filler">filler</option><option value="gap">gap</option>
+                  </select>
+                  <button style={{ ...tiny, color: PURPLE, fontWeight: 700 }} onClick={() => insert(ri)}>+ add{sel?.r === ri ? ' after selected' : ''}</button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+// rebuild the schedule (counts) from what's drawn
+function itemsFromRuns(runs, oldItems = []) {
+  const m = new Map()
+  for (const r of runs || []) for (const it of r.left_to_right || []) {
+    if (it.category === 'gap' || it.category === 'appliance') continue
+    const k = String(it.sku || '').toUpperCase().replace(/\s+/g, '')
+    if (!k) continue
+    const old = oldItems.find(o => String(o.sku).toUpperCase().replace(/\s+/g, '') === k)
+    const cur = m.get(k) || { id: uid(), sku: k, qty: 0, desc: old?.desc || '', category: it.category === 'cabinet' ? 'cabinet' : (it.category === 'trim' ? 'trim' : 'filler'), status: 'manual' }
+    cur.qty += 1; m.set(k, cur)
+  }
+  return [...m.values()]
+}
+
 function drawingMismatch(e) {
   if (!e?.runs?.length) return false
   const drawn = runsCabinetCount(e.runs)
@@ -877,7 +954,11 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete }) {
                 {sel.runs?.length > 0 && <div style={{ marginBottom: 8 }}>
                   <div style={{ ...lbl, marginBottom: 2 }}>Clean drawing (prints on the submittal)</div>
                   <ElevationSvg runs={sel.runs} height={190} />
-                  {drawingMismatch(sel) && <div style={{ fontSize: 10.5, color: '#A32D2D', marginTop: 2 }}>Schedule was edited after the read, so the drawing may be off. Re-read to redraw. The schedule wins for counts.</div>}
+                  {drawingMismatch(sel) && <div style={{ fontSize: 10.5, color: '#A32D2D', marginTop: 2, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span>The drawing and the schedule don&apos;t match. The schedule wins for counts.</span>
+                    <button onClick={() => updateElev(sel.id, e => ({ items: itemsFromRuns(e.runs, e.items), confirmed: false }))} style={{ fontSize: 10.5, padding: '2px 8px', border: `1px solid ${PURPLE}`, color: PURPLE, background: '#fff', borderRadius: 5, cursor: 'pointer' }}>Update schedule from drawing</button>
+                  </div>}
+                  <RunEditor runs={sel.runs} onChange={runs => updateElev(sel.id, () => ({ runs, confirmed: false }))} />
                 </div>}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: 6, marginBottom: 8 }}>
                   <div><label style={lbl}>Label</label><input value={sel.label} onChange={e => updateElev(sel.id, () => ({ label: e.target.value }))} placeholder="Unit A1 Kitchen" style={{ ...inp, width: '100%' }} /></div>
