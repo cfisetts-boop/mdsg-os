@@ -12,11 +12,15 @@ import { supabase } from '@/lib/supabase'
 import { computeCounts, relatedTypeNames, hingeFromSku, normName, isCabinetItem, elevationTotals } from '@/lib/portalCount'
 import { buildPacketPdf, buildSubmittalPdf } from '@/lib/portalPdf'
 import { layoutElevation, runsCabinetCount, runsMismatch } from '@/lib/elevationLayout'
+import { layoutPlan, guessPlan } from '@/lib/planLayout'
 
 // Clean to-scale elevation (same drawing that prints on the submittal)
 const SVG_TEXT = { big: 3.1, mid: 2.3, small: 2.0, tiny: 1.6 }
 function ElevationSvg({ runs, height = 230 }) {
   const lay = useMemo(() => (runs?.length ? layoutElevation(runs) : null), [runs])
+  return <ShapesSvg lay={lay} height={height} />
+}
+function ShapesSvg({ lay, height = 230 }) {
   if (!lay) return null
   const { x0, y0, x1, y1 } = lay.bounds
   const Y = v => y1 - v + y0
@@ -152,11 +156,11 @@ const STATUS = {
   review:   { bg: '#fbe9e9', fg: '#A32D2D', label: 'REVIEW' },
   manual:   { bg: '#eef0fb', fg: PURPLE,    label: 'manual' },
 }
-const STEPS = ['Setup', 'Find Pages', 'Matrix', 'Elevations', 'Count', 'Submittals']
+const STEPS = ['Setup', 'Find Pages', 'Matrix', 'Elevations', 'Plan Views', 'Count', 'Submittals']
 const ROOMS = ['kitchen', 'bath', 'laundry', 'amenity', 'other']
 
 const uid = () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2))
-const emptySession = () => ({ pages: {}, matrix: [], matrixLog: [], elevations: [], printedTotal: null })
+const emptySession = () => ({ pages: {}, matrix: [], matrixLog: [], elevations: [], printedTotal: null, plans: {} })
 
 // ── pdf.js (served from /public/pdfjs, loaded once) ──────────────────────────
 let pdfjsPromise = null
@@ -392,7 +396,8 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   const [elevPage, setElevPage] = useState(null)
   const [selId, setSelId] = useState(null)
   const [previews, setPreviews] = useState({})         // elevation id → dataURL
-  const [subOpts, setSubOpts] = useState({ size: 'letter', cover: true, onlyConfirmed: false, elevStyle: 'drawn' })
+  const [subOpts, setSubOpts] = useState({ size: 'letter', cover: true, onlyConfirmed: false, elevStyle: 'drawn', planViews: true })
+  const [planType, setPlanType] = useState(null)
 
   const pdfRef = useRef(null)
   const bytesRef = useRef(null)
@@ -447,7 +452,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         if (error) { setErr(error.message); return }
         const d = { ...emptySession(), ...(data.data || {}) }
         setSession(d); setSessionName(data.name || ''); setSessionId(data.id)
-        setStep(d.elevations.length ? 4 : Object.keys(d.pages).length ? 1 : 0)
+        setStep(d.elevations.length ? 5 : Object.keys(d.pages).length ? 1 : 0)
         if (d.planPath && (!fileInfo || fileInfo.name !== d.planName)) loadPlanFromJob(d.planPath, d.planName)
       } else {
         setSession(emptySession()); setSessionId(null); setSessionName(''); setStep(0); setPlanState('')
@@ -757,6 +762,33 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   }
 
   // ── Step 6: submittal PDF ──────────────────────────────────────────────────
+  // ── Plan views ─────────────────────────────────────────────────────────────
+  const elevById = useMemo(() => Object.fromEntries(session.elevations.map(e => [e.id, e])), [session.elevations])
+  const planFor = name => (session.plans || {})[name] || null
+  const setPlan = (name, fn) => setSession(s => ({ ...s, plans: { ...(s.plans || {}), [name]: { walls: {}, island: null, ...((s.plans || {})[name] || {}), ...fn((s.plans || {})[name] || { walls: {}, island: null }) } } }))
+  const typeEls = name => session.elevations.filter(e => (e.applies_to || []).some(a => normName(a) === normName(name)))
+  const reverseOf = name => session.matrix.filter(m => normName(m.name) !== normName(name) && relatedTypeNames(name, [m.name]).length && !planFor(m.name)).map(m => m.name)
+  function planPages(printedEls) {
+    const out = []
+    for (const m of session.matrix) {
+      const p = planFor(m.name)
+      if (!p) continue
+      const lay = layoutPlan(p, elevById)
+      if (!lay) continue
+      const rev = reverseOf(m.name)
+      const qty = n => session.matrix.find(x => normName(x.name) === normName(n))?.qty ?? '?'
+      const first = printedEls.find(e => normName((e.applies_to || [])[0] || '') === normName(m.name)) || printedEls.find(e => (e.applies_to || []).some(a => normName(a) === normName(m.name)))
+      out.push({
+        typeName: m.name, layout: lay, beforeElevationId: first?.id || null,
+        applies: [`${m.name} (${qty(m.name)})`, ...rev.map(r => `${r} (${qty(r)}, reverse)`)].join(', '),
+        reverse: rev.join(', '),
+        island: p.island?.w ? `${p.island.w}" x ${p.island.d}", ${p.island.aisle || 42}" aisle (verify)` : '',
+        sheet: first?.sheet || '',
+      })
+    }
+    return out
+  }
+
   async function makeSubmittal() {
     const pdf = pdfRef.current
     if (!pdf && subOpts.elevStyle !== 'drawn') return setErr('Open the plan set PDF first — the architect crops come from it (or pick "Clean drawing").')
@@ -782,7 +814,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       const out = await buildSubmittalPdf({
         job: { name: job?.name || sessionName, address: job?.address || job?.project_address || job?.location || '', gc: job?.gc_name || job?.gc || job?.contractor || '' },
         elevations: els, matrix: session.matrix, counts, images,
-        opts: { size: subOpts.size, cover: subOpts.cover, preparedBy: userName, logo, elevStyle: subOpts.elevStyle },
+        opts: { size: subOpts.size, cover: subOpts.cover, preparedBy: userName, logo, elevStyle: subOpts.elevStyle, plans: subOpts.planViews ? planPages(els) : [] },
       })
       download(out, `${safeName(job?.name || sessionName)} - Cabinet Elevation Submittal.pdf`)
     } catch (e) { setErr('Submittal failed: ' + e.message) }
@@ -1111,7 +1143,94 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       )}
 
       {/* ── 5. COUNT ── */}
-      {step === 4 && (
+      {/* ── 5. PLAN VIEWS ── */}
+      {step === 4 && (() => {
+        const types = session.matrix
+        const cur = planType && types.some(m => m.name === planType) ? planType : types[0]?.name
+        const p = cur ? planFor(cur) : null
+        const lay = p ? layoutPlan(p, elevById) : null
+        const mine = cur ? typeEls(cur) : []
+        const others = session.elevations.filter(e => !mine.includes(e))
+        const SLOTS = { back: 'Back wall', left: 'Left wall', right: 'Right wall', front: 'Opposite wall (galley)' }
+        const SHAPES = { I: ['back'], 'L (left)': ['left', 'back'], 'L (right)': ['back', 'right'], U: ['left', 'back', 'right'], Galley: ['back', 'front'] }
+        const applyShape = keys => setPlan(cur, old => {
+          const pool = [...mine.filter(e => e.room === 'kitchen'), ...mine.filter(e => e.room !== 'kitchen')]
+          const walls = {}
+          keys.forEach((k, i) => { walls[k] = old.walls?.[k] || (pool[i] ? { elevId: pool[i].id, offset: 0 } : { elevId: '', offset: 0 }) })
+          return { walls }
+        })
+        return (
+          <div style={{ display: 'grid', gridTemplateColumns: '190px minmax(0,1fr) 330px', gap: 12 }}>
+            <div style={{ ...card, padding: 10, maxHeight: 760, overflow: 'auto' }}>
+              <div style={lbl}>Unit types</div>
+              {!types.length && <div style={{ fontSize: 12, color: MUTED }}>Read the matrix first.</div>}
+              {types.map(m => (
+                <div key={m.id || m.name} onClick={() => setPlanType(m.name)} style={{ padding: '6px 8px', borderRadius: 6, fontSize: 12, cursor: 'pointer', marginBottom: 2, background: m.name === cur ? '#f0eefb' : 'transparent', fontWeight: m.name === cur ? 600 : 400, display: 'flex', gap: 6 }}>
+                  <span style={{ flex: 1 }}>{m.name} <span style={{ color: MUTED }}>({m.qty})</span></span>
+                  <span style={{ color: planFor(m.name) ? '#1d6b35' : '#ccc' }}>{planFor(m.name) ? '✓' : '○'}</span>
+                </div>
+              ))}
+            </div>
+            <div style={card}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{cur ? `Unit ${cur} - plan view` : 'Pick a unit type'}</div>
+                {p && <button style={{ ...btn(false), color: '#A32D2D' }} onClick={() => setSession(s => { const n = { ...(s.plans || {}) }; delete n[cur]; return { ...s, plans: n } })}>Remove plan</button>}
+              </div>
+              {lay ? <ShapesSvg lay={lay} height={560} />
+                : <div style={{ height: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', border: `1px dashed ${BORDER}`, borderRadius: 8, fontSize: 12, color: MUTED, textAlign: 'center', padding: 20 }}>
+                    {cur ? 'Pick a kitchen shape on the right, then put an elevation on each wall.' : ''}
+                  </div>}
+              <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>Uppers are drawn at the wall, bases in front. Inner blue dims = bases, outer = uppers, red = overall wall. Reverse units print as a mirror-image note.</div>
+            </div>
+            <div style={{ ...card, maxHeight: 760, overflow: 'auto' }}>
+              {cur && <>
+                <div style={lbl}>Kitchen shape</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+                  {Object.entries(SHAPES).map(([n, keys]) => <button key={n} style={{ ...btn(false), padding: '4px 10px', fontSize: 11 }} onClick={() => applyShape(keys)}>{n}</button>)}
+                </div>
+                {!p && <button style={{ ...btn(true), width: '100%', marginBottom: 8 }} onClick={() => setPlan(cur, () => guessPlan(mine))}>Auto-arrange from this unit&apos;s elevations</button>}
+                {p && Object.entries(SLOTS).filter(([k]) => p.walls?.[k]).map(([k, name]) => (
+                  <div key={k} style={{ border: `0.5px solid ${BORDER}`, borderRadius: 6, padding: 8, marginBottom: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', marginBottom: 4 }}>
+                      <b style={{ fontSize: 11.5, flex: 1 }}>{name}</b>
+                      <span style={{ cursor: 'pointer', color: '#bbb', fontSize: 11 }} onClick={() => setPlan(cur, old => { const w = { ...old.walls }; delete w[k]; return { walls: w } })}>✕</span>
+                    </div>
+                    <select value={p.walls[k].elevId || ''} onChange={e => setPlan(cur, old => ({ walls: { ...old.walls, [k]: { ...old.walls[k], elevId: e.target.value } } }))} style={{ ...inp, width: '100%', marginBottom: 4 }}>
+                      <option value="">- no elevation -</option>
+                      <optgroup label={`Elevations for ${cur}`}>{mine.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page}){e.runs?.length ? '' : ' - no drawing'}</option>)}</optgroup>
+                      {others.length > 0 && <optgroup label="Other elevations">{others.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page})</option>)}</optgroup>}
+                    </select>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 11 }}>
+                      <label>Starts <input type="number" value={p.walls[k].offset || 0} onChange={e => setPlan(cur, old => ({ walls: { ...old.walls, [k]: { ...old.walls[k], offset: Number(e.target.value) || 0 } } }))} style={{ ...inp, width: 56, padding: '2px 5px' }} />&quot; from corner</label>
+                      {k === 'front' && <label>Room depth <input type="number" value={p.walls[k].roomDepth || 90} onChange={e => setPlan(cur, old => ({ walls: { ...old.walls, front: { ...old.walls.front, roomDepth: Number(e.target.value) || 90 } } }))} style={{ ...inp, width: 56, padding: '2px 5px' }} />&quot;</label>}
+                    </div>
+                  </div>
+                ))}
+                {p && Object.keys(SLOTS).some(k => !p.walls?.[k]) && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+                    {Object.entries(SLOTS).filter(([k]) => !p.walls?.[k]).map(([k, name]) => <button key={k} style={{ ...btn(false), padding: '3px 8px', fontSize: 10.5 }} onClick={() => setPlan(cur, old => ({ walls: { ...old.walls, [k]: { elevId: '', offset: 0 } } }))}>+ {name}</button>)}
+                  </div>
+                )}
+                {p && <div style={{ border: `0.5px solid ${BORDER}`, borderRadius: 6, padding: 8 }}>
+                  <label style={{ fontSize: 11.5, fontWeight: 600, display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input type="checkbox" checked={!!p.island} onChange={e => setPlan(cur, () => ({ island: e.target.checked ? { w: 72, d: 36, aisle: 42 } : null }))} /> Island
+                  </label>
+                  {p.island && <div style={{ display: 'flex', gap: 6, marginTop: 6, fontSize: 11, flexWrap: 'wrap' }}>
+                    {[['w', 'Length'], ['d', 'Depth'], ['aisle', 'Aisle']].map(([f, l]) => (
+                      <label key={f}>{l} <input type="number" value={p.island[f] || ''} onChange={e => setPlan(cur, old => ({ island: { ...old.island, [f]: Number(e.target.value) || 0 } }))} style={{ ...inp, width: 52, padding: '2px 5px' }} />&quot;</label>
+                    ))}
+                  </div>}
+                </div>}
+                <div style={{ fontSize: 10.5, color: MUTED, marginTop: 10, lineHeight: 1.5 }}>
+                  Elevation order: stand in the room facing each wall. On the left wall the elevation&apos;s right end is the back corner; on the right wall its left end is the corner. If a run starts with corner space already in the elevation, leave &quot;Starts&quot; at 0.
+                </div>
+              </>}
+            </div>
+          </div>
+        )
+      })()}
+
+      {step === 5 && (
         <div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: 14 }}>
             {[['Total cabinets', counts.grandCabs.toLocaleString()], ['Units', counts.grandUnits.toLocaleString() + (session.printedTotal ? ` / ${session.printedTotal} printed` : '')], ['Unit types', counts.rows.length], ['Elevations', `${session.elevations.length} (${session.elevations.filter(e => e.confirmed).length} confirmed)`]].map(([k, v]) => (
@@ -1162,7 +1281,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       )}
 
       {/* ── 6. SUBMITTALS ── */}
-      {step === 5 && (
+      {step === 6 && (
         <div style={{ ...card, maxWidth: 640 }}>
           <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Cabinet elevation submittal PDF</div>
           <div style={{ fontSize: 12, color: MUTED, marginBottom: 14, lineHeight: 1.5 }}>
@@ -1179,6 +1298,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                 <option value="both">Clean drawing + architect&apos;s crop</option>
                 <option value="crop">Architect&apos;s crop only</option>
               </select></label>
+            <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.planViews} onChange={e => setSubOpts(o => ({ ...o, planViews: e.target.checked }))} /> Plan views ({Object.keys(session.plans || {}).length})</label>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.cover} onChange={e => setSubOpts(o => ({ ...o, cover: e.target.checked }))} /> Cover + index</label>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.onlyConfirmed} onChange={e => setSubOpts(o => ({ ...o, onlyConfirmed: e.target.checked }))} /> Confirmed elevations only</label>
           </div>
