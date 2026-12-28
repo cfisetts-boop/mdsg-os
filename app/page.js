@@ -6,8 +6,6 @@ import TakeoffEngine from './components/TakeoffEngine'
 import CountertopCalc from './components/CountertopCalc'
 import { calculateHardware, getSection, isAppliance } from '@/lib/hardwareUtils'
 import AgentPipeline from './components/AgentPipeline'
-import AgentPortal from './components/AgentPortal'
-import { buildCountertopLayoutPdf } from '@/lib/ctLayoutPdf'
 
 
 // Merge duplicate unit_type rows — same name (accent-normalized) collapses into one,
@@ -411,8 +409,16 @@ export default function Home() {
       ['NUMBER OF AMENITIES', nA],
       ['SALES TAX %', j.tax_rate ?? ''],
       ['— UNIT MATRIX —', ''],
-      ['UNITS', ''],
-      ['AMENITIES', ''],
+      ...(() => {
+        // Fill the matrix from imported Leedo unit types so nobody retypes it
+        const utRows = (k, label) => {
+          const list = (j.unit_types || []).filter(u => (u.kind || 'unit') === k)
+          const tot = list.reduce((s, u) => s + (Number(u.unit_quantity) || 1), 0)
+          const head = [[label, list.length ? `${list.length} types · ${tot} total` : '']]
+          return head.concat(list.map(u => [String(u.unit_type_name || '').toUpperCase(), `${Number(u.unit_quantity) || 1}${Number(u.cabinet_count) > 0 ? ` · ${u.cabinet_count} cabs/unit` : ''}`]))
+        }
+        return [...utRows('unit', 'UNITS'), ...utRows('bathroom', 'BATHROOMS').filter((r, i) => i > 0 || r[1]), ...utRows('amenity', 'AMENITIES')]
+      })(),
       ['— CABINETS —', ''],
       ['DOOR STYLE', j.door_style || ''],
       ['COLOR', j.finish_color || ''],
@@ -486,8 +492,6 @@ export default function Home() {
   const [ctSavedData,       setCtSavedData]       = useState(null)
   const [ctQuoteUploading,  setCtQuoteUploading]  = useState(false)
   const [ctQuoteResult,     setCtQuoteResult]     = useState(null)
-  const [ctJumpJobId,       setCtJumpJobId]       = useState('')
-  const [ctLayoutBusy,      setCtLayoutBusy]      = useState(false)
   const [ctMarkup,          setCtMarkup]          = useState(1.25)
   const [ctIncludeCabinets, setCtIncludeCabinets] = useState(true)
   const [ctGenerating,      setCtGenerating]      = useState(false)
@@ -1192,34 +1196,6 @@ export default function Home() {
     await fetch('/api/job-files', { method: 'DELETE', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ jobId: selectedJob.id, path }) })
     setJobFiles(f => f.filter(x => x.path !== path))
   }
-  // Countertop Layout PDF (per-unit drawings, MDSG branded) from this job's saved countertop takeoff
-  async function generateCtLayoutPdf() {
-    const uts = ctSavedData?.unitTypes || []
-    if (!uts.length) return alert('No countertop takeoff saved on this job yet. Open Countertop Takeoff, build it, and click "Save to Job".')
-    setCtLayoutBusy(true)
-    try {
-      let logo = null
-      try { const lr = await fetch('/mdsg-logo.png'); if (lr.ok) logo = new Uint8Array(await lr.arrayBuffer()) } catch {}
-      const bytes = await buildCountertopLayoutPdf({
-        job: selectedJob, unitTypes: uts, logo,
-        config: {
-          material: ctMaterialSpec || ctQuoteResult?.material_type || 'Quartz',
-          color: ctColorSpec || ctQuoteResult?.color || selectedJob.finish_color || '',
-          thickness: ctSavedData?.layoutCfg?.thickness || '3CM', edge: ctSavedData?.layoutCfg?.edge || 'Eased Edge',
-          preparedFor: selectedJob.gc_name || '', preparedBy: authProfile?.name || '',
-          slabName: 'Jumbo slab', slabW: 130, slabH: 65, yieldPct: 80,
-          ...(ctSavedData?.layoutCfg || {}),
-        },
-      })
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))
-      const a = document.createElement('a'); a.href = url
-      a.download = `MDSG-Countertop-Layout-${(selectedJob.name || 'Project').replace(/[^a-z0-9]/gi, '-')}.pdf`
-      document.body.appendChild(a); a.click(); a.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 4000)
-    } catch (err) { alert('Layout PDF error: ' + err.message) }
-    setCtLayoutBusy(false)
-  }
-
   async function generateCtProposal(previewMode = false, captureGrid = false) {
     if (!selectedJob) return
     if (!(Number(ctGross) > 0) && !(Number(ctImportMat) > 0) && !calcCtClient(ctMaster.local) && !calcCtClient(ctMaster.import)) return alert('Fill in the countertop worksheet first')
@@ -1485,8 +1461,6 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
           {nav('financials', 'Financials')}
           {nav('library', 'Spec Library')}
           {!isOutsideSales && nav('agent-pipeline', '⚡ Agent Pipeline')}
-          {!isOutsideSales && nav('agent-portal', '🧭 Agent Portal')}
-          {!isOutsideSales && nav('countertops', '🪨 Countertop Takeoff')}
           {!isOutsideSales && nav('takeoff', 'Upload Mfr Quote')}
           {nav('shipments', `Shipments${inTransitCount > 0 ? ` (${inTransitCount})` : ''}`)}
           {nav('reminders', `Reminders${visibleReminders.length > 0 ? ` (${visibleReminders.length})` : ''}`)}
@@ -1509,8 +1483,6 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
             {view === 'library' && 'Spec Library'}
             {view === 'takeoff' && 'Upload Manufacturer Quote'}
             {view === 'agent-pipeline' && '⚡ Agent Pipeline'}
-            {view === 'agent-portal' && '🧭 Agent Portal'}
-            {view === 'countertops' && '🪨 Countertop Takeoff'}
             {view === 'shipments' && 'Shipments'}
             {view === 'reminders' && 'Reminders'}
             {view === 'job-detail' && selectedJob?.name}
@@ -3316,21 +3288,6 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
                       </button>
                     </div>
 
-                      {/* Countertop Layout PDF — per-unit drawings from the saved countertop takeoff */}
-                      <div style={{ marginTop: 10, padding: '8px 12px', background: '#F4F8F5', border: '0.5px solid #7FA387', borderRadius: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        {(ctSavedData?.unitTypes || []).length > 0 ? (<>
-                          <button onClick={generateCtLayoutPdf} disabled={ctLayoutBusy} style={{ padding: '8px 14px', background: ctLayoutBusy ? '#888' : '#4E7A5A', color: '#fff', border: 'none', borderRadius: 6, cursor: ctLayoutBusy ? 'default' : 'pointer', fontSize: 12, fontWeight: 600 }}>
-                            {ctLayoutBusy ? 'Building…' : '⬇ Countertop Layout PDF'}
-                          </button>
-                          <span style={{ fontSize: 11, color: '#4E7A5A' }}>Per-unit drawings from this job&apos;s countertop takeoff ({ctSavedData.unitTypes.length} unit types)</span>
-                        </>) : (
-                          <span style={{ fontSize: 11, color: '#555' }}>No countertop takeoff saved on this job yet.</span>
-                        )}
-                        <button onClick={() => { setCtJumpJobId(selectedJob.id); setView('countertops') }} style={{ marginLeft: 'auto', padding: '6px 12px', background: '#fff', color: '#4E7A5A', border: '1px solid #4E7A5A', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 600 }}>
-                          🪨 Open Countertop Takeoff
-                        </button>
-                      </div>
-
                       {/* CT proposal sets */}
                       <div style={{ display:'flex', alignItems:'center', gap:8, marginTop:12 }}>
                         <span style={{ fontSize:10, fontWeight:700, color:'#8B6914', letterSpacing:0.5 }}>SAVED CT SETS</span>
@@ -3912,16 +3869,6 @@ const __cabPayload = { jobId: selectedJob.id, sender: proposalSender, notes: pro
           {/* AGENT PIPELINE — new unified dark UI, always mounted so state survives navigation */}
           <div style={{ display: view === 'agent-pipeline' ? 'block' : 'none' }}>
             <AgentPipeline jobs={jobs} onComplete={() => { loadJobs(); setView('jobs') }} />
-          </div>
-
-          {/* AGENT PORTAL — plans → pages → matrix → elevations → count → submittals (always mounted so work survives navigation) */}
-          <div style={{ display: view === 'agent-portal' ? 'block' : 'none' }}>
-            <AgentPortal jobs={jobs} userName={authProfile?.name || ''} onComplete={() => { loadJobs() }} />
-          </div>
-
-          {/* COUNTERTOP TAKEOFF — runs, AI layout from unit plan, Save to Job, Countertop Layout PDF */}
-          <div style={{ display: view === 'countertops' ? 'block' : 'none' }}>
-            <CountertopCalc jobs={jobs} initialJobId={ctJumpJobId} />
           </div>
 
           {/* UPLOAD MFR QUOTE */}
