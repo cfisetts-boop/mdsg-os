@@ -488,6 +488,14 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   }, [session]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── open plan PDF ──────────────────────────────────────────────────────────
+  function storageHelp(error) {
+    const m = String(error?.message || error?.error || error || '')
+    if (/bucket.*not.*found|not found.*bucket/i.test(m)) return 'the plan-sets storage bucket is missing - run database/agent_portal_storage.sql in Supabase'
+    if (/exceed|too large|payload|size/i.test(m)) return 'the file is bigger than the Supabase upload limit - raise it in Supabase > Storage > Settings'
+    if (/row-level|policy|unauthori|permission|403/i.test(m)) return 'Supabase blocked it - run database/agent_portal_storage.sql (storage permissions)'
+    return m || 'unknown error'
+  }
+
   // Keep the plan set with the job (Supabase Storage bucket "plan-sets") so the
   // takeoff can be reopened from the job page without finding the PDF again.
   async function uploadPlan(file, jid) {
@@ -495,7 +503,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
     setPlanState('uploading')
     const path = `${jid}/${Date.now()}-${String(file.name || 'plans.pdf').replace(/[^\w.-]+/g, '_')}`
     const { error } = await supabase.storage.from('plan-sets').upload(path, file, { contentType: 'application/pdf', upsert: true })
-    if (error) { setPlanState('failed:' + (/exceeded|too large|size/i.test(error.message) ? 'file is bigger than the Supabase upload limit' : error.message)); return }
+    if (error) { setPlanState('failed:' + storageHelp(error)); return }
     setPlanState('saved')
     setSession(s => ({ ...s, planPath: path, planName: file.name, planSize: file.size }))
   }
@@ -503,7 +511,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
     setPlanState('loading'); setBusy('Loading the plan set saved with this job…')
     const { data, error } = await supabase.storage.from('plan-sets').download(path)
     setBusy('')
-    if (error || !data) { setPlanState('failed:' + (error?.message || 'not found')); return }
+    if (error || !data) { setPlanState('failed:' + storageHelp(error || { message: 'file not found' })); return }
     await openPdf(new File([data], name || 'plans.pdf', { type: 'application/pdf' }), { fromJob: true })
     setPlanState('saved')
   }
@@ -525,7 +533,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       setBusy('')
       // if a saved takeoff is loaded, just rebuild thumbnails (no AI)
       if (Object.keys(session.pages).length || opts.fromJob) renderThumbsOnly()
-      if (!opts.fromJob && jobId) uploadPlan(file, jobId)
+      if (!opts.fromJob && jobId && !(session.planPath && session.planName === file.name)) uploadPlan(file, jobId)
     } catch (e) { setBusy(''); setErr('Could not open PDF: ' + e.message) }
   }
 
@@ -812,6 +820,29 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         ))}
       </div>
       {busy && <div style={{ ...card, background: '#f5f3ff', borderColor: '#ddd6fe', color: '#5b21b6', fontSize: 12, padding: 10 }}>⏳ {busy}</div>}
+      {/* plan set status — shown on every step */}
+      {planState === 'loading' && <div style={{ ...card, background: '#f5f3ff', borderColor: '#ddd6fe', color: '#5b21b6', fontSize: 12, padding: 10 }}>⏳ Loading the plan set saved with this job…</div>}
+      {planState !== 'loading' && !pdfReady && (Object.keys(session.pages).length > 0 || session.elevations.length > 0) && (
+        <div style={{ ...card, background: '#fffbeb', borderColor: '#fcd34d', fontSize: 12, padding: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 260 }}>
+            <b>Plan pages aren&apos;t showing because the plan set isn&apos;t attached.</b>{' '}
+            {planState.startsWith('failed')
+              ? <>Loading the saved copy failed: {planState.slice(7)}.</>
+              : session.planPath ? null : <>This takeoff was saved before plan sets were kept with the job. Attach it once and it will reopen with the job from now on.</>}
+            {' '}Your tags, matrix, elevation boxes and counts are all still here.
+          </span>
+          <label style={{ ...btn(true), display: 'inline-block' }}>📎 Attach plan set PDF
+            <input type="file" accept="application/pdf,.pdf" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) { setPlanState(''); openPdf(f) } e.target.value = '' }} />
+          </label>
+          {session.planPath && planState.startsWith('failed') && <button style={btn(false)} onClick={() => loadPlanFromJob(session.planPath, session.planName)}>Try again</button>}
+        </div>
+      )}
+      {pdfReady && planState.startsWith('failed') && (
+        <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', color: '#A32D2D', fontSize: 12, padding: 10 }}>
+          The plan set is open here but was NOT saved with the job: {planState.slice(7)}. Next time you open this takeoff from the job you&apos;ll have to attach it again.
+        </div>
+      )}
+      {pdfReady && planState === 'uploading' && <div style={{ fontSize: 11, color: MUTED, marginBottom: 8 }}>⏳ Saving the plan set with this job…</div>}
       {err && <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', color: '#A32D2D', fontSize: 12, padding: 10, display: 'flex' }}>
         <span style={{ flex: 1 }}>{err}</span><span style={{ cursor: 'pointer' }} onClick={() => setErr('')}>✕</span></div>}
 
