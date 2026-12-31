@@ -194,7 +194,9 @@ RULES
    VB=Vanity base VB[w] · VDB=Vanity drawer base VDB[w]-[drawers] · VSB=Vanity sink base VSB[w]
    UC=Utility/tall UC[w][h]X[d] (UC1596X24) · W[w][h]X24 = 24"-deep wall over fridge (W3624X24)
    ADA/accessible (lowered 32.5" or knee-space) cabinets: add -32.5 (B18-32.5) or note ADA in description.
-   Standard widths: 9,12,15,18,21,24,27,30,33,36,39,42,45,48. Wall heights: 12,15,18,24,30,36,42.
+   Standard widths: 9,12,15,18,21,24,27,30,33,36,39,42,45,48 — cabinet widths come in 3" INCREMENTS ONLY.
+   NEVER invent an off-grid size: there is no W2830 or B28. A 28" opening = the next size DOWN plus a filler
+   (27" cabinet + F1 filler). Wall heights: 12,15,18,24,30,36,42.
 3. Count DRAWERS from the drawer fronts you can see (DB18-3 vs DB18-4).
 4. Fillers / end panels go in the run with category "filler" (WF330 = wall filler 3x30, F3 / BF3 base filler, BRP1.5S = base return panel, BEP / REP end panels). Toe kick, scribe and crown: category "trim".
 5. Appliances (range, DW, fridge, OTR microwave, hood) are NOT cabinets — category "appliance" in the runs (for spacing) and also list them in "appliances".
@@ -208,17 +210,47 @@ Return ONLY JSON:
  "appliances":["range 30","dishwasher"],"edge_returns":[],"notes":""}
 room must be one of: kitchen, bath, laundry, amenity, other.`
 
+// Leedo cabinets come in 3" width increments only — snap anything off-grid
+// down to the nearest real size and make up the difference with a filler.
+const STD_WIDTHS = [9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45, 48]
+function snapToGrid(it, sku, cat) {
+  if (cat !== 'cabinet') return null
+  const w = Number(it.width)
+  if (!w || w < 9 || w > 48 || STD_WIDTHS.includes(w)) return null
+  const snapped = [...STD_WIDTHS].reverse().find(s => s <= w)
+  if (!snapped) return null
+  const diff = Math.round((w - snapped) * 100) / 100
+  // rebuild the SKU: replace the width digits (the first number group starts with the width)
+  const m = sku.match(/^([A-Z]+)(\d+)(.*)$/)
+  let fixed = sku
+  if (m && m[2].startsWith(String(w))) fixed = m[1] + String(snapped) + m[2].slice(String(w).length) + m[3]
+  return { fixed, snapped, diff, original: sku }
+}
+
 function aggregate(read) {
   const map = new Map()
   for (const run of read?.runs || []) {
     for (const it of run.left_to_right || []) {
-      const sku = normSku(it.sku)
+      let sku = normSku(it.sku)
       if (!sku) continue
       const cat = categoryOf(sku, it.category)
       if (cat === 'appliance' || cat === 'gap') continue
-      const cur = map.get(sku) || { sku, qty: 0, desc: it.desc || '', category: cat, low: false, level: run.level }
+      let snapNote = null
+      const snap = snapToGrid(it, sku, cat)
+      if (snap) {
+        sku = snap.fixed
+        snapNote = `AUTO-CORRECTED from ${snap.original} — ${it.width}" is not a real Leedo size (3" increments); drawn as ${snap.snapped}" cab + ${snap.diff}" filler. VERIFY.`
+        if (snap.diff >= 0.5) {
+          const fk = 'F' + snap.diff
+          const fcur = map.get(fk) || { sku: fk, qty: 0, desc: `filler (auto, from ${snap.original})`, category: 'filler', low: true, level: run.level }
+          fcur.qty += 1
+          map.set(fk, fcur)
+        }
+      }
+      const cur = map.get(sku) || { sku, qty: 0, desc: snapNote || it.desc || '', category: cat, low: false, level: run.level }
       cur.qty += 1
-      if (it.confidence === 'low') cur.low = true
+      if (it.confidence === 'low' || snapNote) cur.low = true
+      if (snapNote && !String(cur.desc).includes('AUTO-CORRECTED')) cur.desc = snapNote
       map.set(sku, cur)
     }
   }
