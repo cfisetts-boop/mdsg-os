@@ -295,6 +295,38 @@ async function readElevation(body) {
   }
 }
 
+// ── floor plan: which side of each marked box is the wall, and is the elevation mirrored? ──
+const FLOOR_PROMPT = (boxes) => `This is part of an architect's FLOOR PLAN for one apartment unit. The user drew numbered colored boxes on it; each box marks where one cabinet elevation sits.
+
+Boxes:
+${boxes.map(b => `#${b.n}: "${b.label}" (${b.room})${b.island ? ' - user says this is an ISLAND/peninsula' : ''}
+   base cabinets left-to-right as drawn in the elevation: ${b.base.join(', ') || '(none)'}
+   wall cabinets left-to-right as drawn in the elevation: ${b.wall.join(', ') || '(none)'}`).join('\n')}
+
+For EACH box answer, looking at the floor plan exactly as the image is oriented (top of image = "top"):
+1. wall_side: which side of the box the WALL behind the cabinets is on: "top", "bottom", "left" or "right". If the cabinets stand free with no wall behind them (island / peninsula seating side), answer "island".
+2. doors_face (islands only, else null): which way the cabinet doors face: "top", "bottom", "left" or "right".
+3. reversed: the elevation is drawn as seen by a person standing in front of the cabinet doors, facing them. Compare the elevation's left-to-right order with the floor plan symbols (range burners, sink bowl, dishwasher, fridge, toilet, tub, lavatory bowl, end panels). If that person would see the order MIRRORED from the elevation, reversed=true; if it matches, false.
+4. confidence: "high" or "low".
+
+Return ONLY JSON: {"boxes":[{"n":1,"wall_side":"bottom","doors_face":null,"reversed":false,"confidence":"high","why":"short reason"}],"notes":""}`
+
+async function readFloor({ images, boxes }) {
+  const content = [
+    ...images.map(im => ({ type: 'image', source: { type: 'base64', media_type: im.media_type || 'image/jpeg', data: im.data } })),
+    { type: 'text', text: FLOOR_PROMPT(boxes || []) },
+  ]
+  const reads = (await Promise.all([0, 1].map(() => callModel(READ_MODELS, content, 2500)))).map(r => parseJSON(r.text)).filter(Boolean)
+  if (!reads.length) throw new Error('The AI did not return a readable answer for the floor plan.')
+  const [a, b] = reads
+  const out = (a.boxes || []).map(x => {
+    const y = (b?.boxes || []).find(z => z.n === x.n)
+    const agree = !y || (y.wall_side === x.wall_side && !!y.reversed === !!x.reversed)
+    return { ...x, reversed: !!x.reversed, status: agree && x.confidence !== 'low' ? 'agreed' : 'check' }
+  })
+  return { boxes: out, notes: [a.notes, b?.notes].filter(Boolean).join(' | ') }
+}
+
 // ── handler ──────────────────────────────────────────────────────────────────
 export async function POST(request) {
   try {
@@ -303,6 +335,7 @@ export async function POST(request) {
     if (body.kind === 'classify') result = await classify(body)
     else if (body.kind === 'matrix') result = await readMatrix(body)
     else if (body.kind === 'elevation') result = await readElevation(body)
+    else if (body.kind === 'floor') result = await readFloor(body)
     else return Response.json({ error: 'Unknown kind' }, { status: 400 })
     return Response.json({ success: true, ...result })
   } catch (err) {

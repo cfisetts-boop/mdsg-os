@@ -12,7 +12,7 @@ import { supabase } from '@/lib/supabase'
 import { computeCounts, relatedTypeNames, hingeFromSku, normName, isCabinetItem, elevationTotals } from '@/lib/portalCount'
 import { buildPacketPdf, buildSubmittalPdf } from '@/lib/portalPdf'
 import { layoutElevation, runsCabinetCount, runsMismatch } from '@/lib/elevationLayout'
-import { layoutPlan, guessPlan, elevationRoom, reverseRuns, looksLikeIsland } from '@/lib/planLayout'
+import { layoutPlan, guessPlan, elevationRoom, reverseRuns, looksLikeIsland, planFromFloor } from '@/lib/planLayout'
 
 // ── Plan set cache on THIS computer (IndexedDB) ──────────────────────────────
 // Backup for the copy saved with the job, so going to the job page and back
@@ -313,7 +313,7 @@ function download(bytes, name, type = 'application/pdf') {
 const safeName = s => String(s || 'Project').replace(/[^\w\s.-]/g, '').replace(/\s+/g, ' ').trim()
 
 // ── Page viewer with box drawing ─────────────────────────────────────────────
-function PageViewer({ pdf, pageNum, boxes, selectedId, onSelect, onDraw, height = 640 }) {
+function PageViewer({ pdf, pageNum, boxes, selectedId, onSelect, onDraw, height = 640, hint = 'Drag a box around one elevation (include its title and dimension strings).' }) {
   const wrapRef = useRef(null), canvasRef = useRef(null), taskRef = useRef(null)
   const [zoom, setZoom] = useState(1)
   const [size, setSize] = useState({ w: 0, h: 0 })
@@ -370,7 +370,7 @@ function PageViewer({ pdf, pageNum, boxes, selectedId, onSelect, onDraw, height 
         {[1, 1.5, 2, 3, 4].map(z => (
           <button key={z} onClick={() => setZoom(z)} style={{ ...btn(zoom === z), padding: '3px 9px', fontSize: 11 }}>{z === 1 ? 'Fit' : z + '×'}</button>
         ))}
-        {onDraw && <span style={{ marginLeft: 8 }}>Drag a box around one elevation (include its title and dimension strings).</span>}
+        {onDraw && <span style={{ marginLeft: 8 }}>{hint}</span>}
       </div>
       <div ref={wrapRef} style={{ height, overflow: 'auto', border: `0.5px solid ${BORDER}`, borderRadius: 8, background: '#f0f0ed' }}>
         <div style={{ position: 'relative', width: size.w || '100%', height: size.h || 200 }}>
@@ -381,7 +381,7 @@ function PageViewer({ pdf, pageNum, boxes, selectedId, onSelect, onDraw, height 
               <div key={b.id} onMouseDown={e => { e.stopPropagation(); onSelect && onSelect(b.id) }}
                 style={{ position: 'absolute', left: pct(b.rect.x), top: pct(b.rect.y), width: pct(b.rect.w), height: pct(b.rect.h),
                   border: `2px solid ${b.id === selectedId ? '#e11d48' : b.color || PURPLE}`, background: b.id === selectedId ? 'rgba(225,29,72,0.08)' : 'rgba(60,52,137,0.06)', cursor: 'pointer' }}>
-                <span style={{ position: 'absolute', left: 0, top: -18, fontSize: 10, background: b.id === selectedId ? '#e11d48' : b.color || PURPLE, color: '#fff', padding: '1px 5px', borderRadius: 3, whiteSpace: 'nowrap' }}>{b.label || 'new'}</span>
+                <span style={{ position: 'absolute', left: 0, bottom: '100%', marginBottom: 2, fontSize: 10, lineHeight: 1.2, background: b.id === selectedId ? '#e11d48' : b.color || PURPLE, color: '#fff', padding: '1px 5px', borderRadius: 3, whiteSpace: 'normal', width: 'max-content', maxWidth: 'max(100%, 150px)' }}>{b.label || 'new'}</span>
               </div>
             ))}
             {drag && (
@@ -425,6 +425,9 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   const [subOpts, setSubOpts] = useState({ size: 'letter', cover: true, onlyConfirmed: false, elevStyle: 'drawn', planViews: false, keyPlans: true, refPages: true })
   const [planType, setPlanType] = useState(null)
   const [planSheet, setPlanSheet] = useState('kitchen')
+  const [floorOpen, setFloorOpen] = useState(false)
+  const [floorSel, setFloorSel] = useState(null)
+  const [floorNotes, setFloorNotes] = useState([])
 
   const pdfRef = useRef(null)
   const bytesRef = useRef(null)
@@ -469,12 +472,26 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       setErr(`Heads up: this saved takeoff was made on a ${data.page_count}-page plan set but the open PDF has ${fileInfo.pages} pages.`)
   }
 
+  // Fresh takeoff: nothing from the previous job carries over (boxes, elevations, plans, page tags).
+  // clearPdf also closes the plan set, used when switching to a different job.
+  function resetTakeoff(clearPdf) {
+    clearTimeout(saveTimer.current)                 // never let a pending autosave write old data
+    setSession(emptySession()); setSessionId(null); setSessionName(''); setStep(0)
+    setSelId(null); setPlanType(null); setPlanSheet('kitchen'); setErr('')
+    if (clearPdf) {
+      pdfRef.current = null; fileRef.current = null
+      setFileInfo(null); setThumbs({}); setPreviews({}); setPlanState(''); setPdfVer(v => v + 1)
+    }
+  }
+
   // Opened from a job page: select that job and load its takeoff (or start a new one)
   useEffect(() => {
     if (!openRequest?.jobId) return
     ;(async () => {
+      const newJob = String(openRequest.jobId) !== String(jobId)
       setErr(''); setJobId(String(openRequest.jobId)); setSelId(null)
       if (openRequest.sessionId) {
+        if (newJob) resetTakeoff(true)
         const { data, error } = await supabase.from('takeoff_portal_sessions').select('*').eq('id', openRequest.sessionId).single()
         if (error) { setErr(error.message); return }
         const d = { ...emptySession(), ...(data.data || {}) }
@@ -482,7 +499,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         setStep(d.elevations.length ? 5 : Object.keys(d.pages).length ? 1 : 0)
         if ((d.planPath || d.planName) && (!fileInfo || fileInfo.name !== d.planName)) loadPlanFromJob(d.planPath, d.planName, String(openRequest.jobId))
       } else {
-        setSession(emptySession()); setSessionId(null); setSessionName(''); setStep(0); setPlanState('')
+        resetTakeoff(newJob)
       }
     })()
   }, [openRequest?.nonce]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -804,6 +821,92 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   const setPlan = (key, fn) => setSession(s => ({ ...s, plans: { ...(s.plans || {}), [key]: { walls: {}, island: null, ...((s.plans || {})[key] || {}), ...fn((s.plans || {})[key] || { walls: {}, island: null }) } } }))
   const sheetsOf = room => (room === 'kitchen' ? ['kitchen'] : room === 'bath' ? ['bath', ...EXTRA_BATHS] : [])
   const sheetTitle = (name, sheet) => (session.plans || {})[pkey(name, sheet)]?.title || SHEET_NAME[sheet]
+
+  // ── floor plan reference: boxes on the unit's floor plan, each tied to an elevation ──
+  const floorOf = name => (session.floors || {})[name] || null
+  const setFloor = (name, fn) => setSession(s => {
+    const f = (s.floors || {})[name] || { page: null, boxes: [] }
+    return { ...s, floors: { ...(s.floors || {}), [name]: { ...f, ...fn(f) } } }
+  })
+  const boxSheet = b => b.sheet || (elevationRoom(elevById[b.elevId]) === 'kitchen' ? 'kitchen' : 'bath')
+  const boxColor = b => (b.side === 'island' ? '#d97706' : ROOM_COLOR[sheetRoom(boxSheet(b))] || PURPLE)
+  const skusOf = (e, level) => (e?.runs || []).filter(r => (r.level === 'wall') === (level === 'wall')).flatMap(r => (r.left_to_right || []).map(i => i.sku))
+
+  // crop of the floor plan around the boxes, with the boxes drawn on it (for the AI and the submittal)
+  async function floorCanvas(name, longSide = 2200) {
+    const f = floorOf(name)
+    if (!f?.boxes?.length || !pdfRef.current) return null
+    const page = await pdfRef.current.getPage(f.page)
+    const x0 = Math.min(...f.boxes.map(b => b.rect.x)), y0 = Math.min(...f.boxes.map(b => b.rect.y))
+    const x1 = Math.max(...f.boxes.map(b => b.rect.x + b.rect.w)), y1 = Math.max(...f.boxes.map(b => b.rect.y + b.rect.h))
+    const m = Math.max(0.03, 0.45 * Math.max(x1 - x0, y1 - y0))
+    const U = { x: Math.max(0, x0 - m), y: Math.max(0, y0 - m) }
+    U.w = Math.min(1, x1 + m) - U.x; U.h = Math.min(1, y1 + m) - U.y
+    const canvas = await renderRegion(page, U, longSide)
+    const ctx = canvas.getContext('2d')
+    const lw = Math.max(3, canvas.width / 400)
+    f.boxes.forEach((b, i) => {
+      const bx = (b.rect.x - U.x) / U.w * canvas.width, by = (b.rect.y - U.y) / U.h * canvas.height
+      const bw = b.rect.w / U.w * canvas.width, bh = b.rect.h / U.h * canvas.height
+      ctx.strokeStyle = boxColor(b); ctx.lineWidth = lw; ctx.strokeRect(bx, by, bw, bh)
+      const fs = Math.max(16, canvas.width / 55)
+      ctx.font = `bold ${fs}px sans-serif`
+      const tag = `#${i + 1}`, tw = ctx.measureText(tag).width + 10
+      ctx.fillStyle = boxColor(b); ctx.fillRect(bx, Math.max(0, by - fs - 6), tw, fs + 6)
+      ctx.fillStyle = '#fff'; ctx.fillText(tag, bx + 5, Math.max(fs, by - 6))
+    })
+    return canvas
+  }
+
+  async function buildFromFloor(name) {
+    const f = floorOf(name)
+    const pdf = pdfRef.current
+    if (!pdf) return setErr('Attach the plan set PDF first (banner at the top).')
+    const boxes = (f?.boxes || []).filter(b => elevById[b.elevId])
+    if (!boxes.length) return setErr('Draw at least one box on the floor plan and pick its elevation.')
+    setErr(''); setFloorNotes([])
+    try {
+      const need = boxes.some(b => (b.side || 'auto') === 'auto' || (b.rev || 'auto') === 'auto' || (b.side === 'island' && (b.faces || 'auto') === 'auto'))
+      let ai = null
+      if (need) {
+        setBusy('AI is reading the floor plan…')
+        const canvas = await floorCanvas(name, 2400)
+        ai = await apiRead({
+          kind: 'floor', images: aiImages(canvas, 2),
+          boxes: f.boxes.map((b, i) => ({ n: i + 1, label: elevById[b.elevId]?.label || 'unassigned', room: elevationRoom(elevById[b.elevId]), island: b.side === 'island', base: skusOf(elevById[b.elevId], 'base'), wall: skusOf(elevById[b.elevId], 'wall') })),
+        })
+      }
+      const page = await pdf.getPage(f.page)
+      const vp = page.getViewport({ scale: 1 })
+      const resolved = f.boxes.map((b, i) => {
+        const a = ai?.boxes?.find(x => x.n === i + 1)
+        const side = (b.side || 'auto') !== 'auto' ? b.side : (a?.wall_side || 'top')
+        return {
+          ...b, ai: a ? { side: a.wall_side, faces: a.doors_face, reversed: !!a.reversed, status: a.status, why: a.why } : b.ai,
+          side, faces: (b.faces || 'auto') !== 'auto' ? b.faces : a?.doors_face,
+          reversed: b.rev === 'yes' ? true : b.rev === 'no' ? false : !!a?.reversed,
+          r: { x: b.rect.x * vp.width, y: b.rect.y * vp.height, w: b.rect.w * vp.width, h: b.rect.h * vp.height },
+        }
+      }).filter(b => elevById[b.elevId])
+      if (ai) setFloor(name, fl => ({ boxes: fl.boxes.map((b, i) => { const a = ai.boxes?.find(x => x.n === i + 1); return a ? { ...b, ai: { side: a.wall_side, faces: a.doors_face, reversed: !!a.reversed, status: a.status, why: a.why } } : b }) }))
+      const notes = ai?.notes ? [ai.notes] : []
+      const bySheet = {}
+      for (const b of resolved) (bySheet[boxSheet(b)] = bySheet[boxSheet(b)] || []).push(b)
+      const built = {}
+      for (const [sh, list] of Object.entries(bySheet)) {
+        const res = planFromFloor(list, elevById, sheetRoom(sh))
+        notes.push(...res.notes.map(n => `${SHEET_NAME[sh]}: ${n}`))
+        if (res.plan) built[pkey(name, sh)] = res.plan
+      }
+      setSession(s => {
+        const plans = { ...(s.plans || {}) }
+        for (const [k, pl] of Object.entries(built)) plans[k] = { ...pl, title: plans[k]?.title }
+        return { ...s, plans }
+      })
+      setFloorNotes(notes)
+    } catch (e) { setErr('Floor plan read failed: ' + e.message) }
+    setBusy('')
+  }
   const typeEls = name => session.elevations.filter(e => (e.applies_to || []).some(a => normName(a) === normName(name)))
   const reverseOf = name => session.matrix.filter(m => normName(m.name) !== normName(name) && relatedTypeNames(name, [m.name]).length && !planFor(m.name)).map(m => m.name)
   // key plan for one elevation: the plan of a unit type that has this elevation on a wall
@@ -877,6 +980,12 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         const page = await pdf.getPage(els[i].page)
         const c = await renderRegion(page, els[i].rect, 2600)
         images[els[i].id] = b64ToBytes(jpegB64(c, 0.85))
+      }
+      if (pdf && subOpts.refPages) for (const g of new Set(els.map(e => e._group))) {
+        if (!floorOf(g)?.boxes?.length) continue
+        setBusy(`Rendering ${g} floor plan…`)
+        const fc = await floorCanvas(g, 2400)
+        if (fc) images['floor:' + g] = b64ToBytes(jpegB64(fc, 0.85))
       }
       setBusy('Building submittal PDF…')
       let logo = null
@@ -953,7 +1062,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
           <div style={card}>
             <label style={lbl}>Job</label>
-            <select value={jobId} onChange={e => { setJobId(e.target.value); setSessionId(null) }} style={{ ...inp, width: '100%', marginBottom: 12 }}>
+            <select value={jobId} onChange={e => { if (e.target.value !== jobId) resetTakeoff(true); setJobId(e.target.value) }} style={{ ...inp, width: '100%', marginBottom: 12 }}>
               <option value="">Choose a job…</option>
               {jobs.map(j => <option key={j.id} value={j.id}>{j.name}</option>)}
             </select>
@@ -972,7 +1081,10 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
             {pdfReady && <button style={{ ...btn(true), marginTop: 12 }} onClick={() => setStep(1)}>Next: find pages →</button>}
           </div>
           <div style={card}>
-            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Saved takeoffs for this job</div>
+            <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>Saved takeoffs for this job</div>
+              {(session.elevations.length > 0 || session.matrix.length > 0 || Object.keys(session.pages).length > 0) && <button style={{ ...btn(false), padding: '4px 10px', fontSize: 11 }} onClick={() => resetTakeoff(false)}>+ Start new takeoff</button>}
+            </div>
             {!jobId && <div style={{ fontSize: 12, color: MUTED }}>Pick a job to see saved takeoffs.</div>}
             {jobId && !savedList.length && <div style={{ fontSize: 12, color: MUTED }}>None yet.</div>}
             {savedList.map(s => (
@@ -1279,6 +1391,74 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                     {cur ? (mine.length ? `Pick a ${room} shape on the right (or Auto-arrange), then put an elevation on each wall.` : `No ${room} elevations are assigned to ${cur} yet. Read them in step 4 — the AI tags each snip as kitchen or bath.`) : ''}
                   </div>}
               <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>Uppers are drawn at the wall, bases in front. Inner blue dims = bases, outer = uppers, red = overall wall. Reverse units print as a mirror-image note.</div>
+              {cur && (() => {
+                const f = floorOf(cur) || { page: null, boxes: [] }
+                const fpage = f.page || typeEls(cur)[0]?.page || 1
+                const allMine = typeEls(cur)
+                const sel = { width: '100%', padding: '3px 4px', fontSize: 11, border: `0.5px solid ${BORDER}`, borderRadius: 5 }
+                const upd = (id, patch) => setFloor(cur, fl => ({ boxes: fl.boxes.map(b => (b.id === id ? { ...b, ...patch } : b)) }))
+                return (
+                  <div style={{ marginTop: 14, borderTop: `0.5px solid ${BORDER}`, paddingTop: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <b style={{ fontSize: 12.5 }}>📐 Floor plan reference</b>
+                      <span style={{ fontSize: 11, color: MUTED, flex: 1 }}>{f.boxes.length ? `${f.boxes.length} box${f.boxes.length > 1 ? 'es' : ''} on page ${fpage}` : 'Box each cabinet run on the unit floor plan and tie it to an elevation.'}</span>
+                      <button style={{ ...btn(floorOpen), padding: '4px 10px', fontSize: 11 }} onClick={() => setFloorOpen(o => !o)}>{floorOpen ? 'Hide' : 'Open floor plan'}</button>
+                    </div>
+                    {floorOpen && (!pdfReady ? <div style={{ fontSize: 11, color: '#A32D2D', marginTop: 8 }}>Attach the plan set PDF (banner at the top) to mark the floor plan.</div> : <>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 11, margin: '8px 0' }}>
+                        Floor plan page
+                        <button style={{ ...btn(false), padding: '2px 8px' }} onClick={() => setFloor(cur, () => ({ page: Math.max(1, fpage - 1) }))}>◀</button>
+                        <input type="number" value={fpage} onChange={e => setFloor(cur, () => ({ page: Math.max(1, Math.min(fileInfo?.pages || 9999, Number(e.target.value) || 1)) }))} style={{ ...inp, width: 60, padding: '2px 5px' }} />
+                        <button style={{ ...btn(false), padding: '2px 8px' }} onClick={() => setFloor(cur, () => ({ page: Math.min(fileInfo?.pages || 9999, fpage + 1) }))}>▶</button>
+                        <span style={{ color: MUTED }}>of {fileInfo?.pages}. Zoom in, then drag a tight box over each run (kitchen wall, island, each vanity).</span>
+                        {f.boxes.length > 0 && <button style={{ ...btn(false), padding: '2px 8px', marginLeft: 'auto', color: '#A32D2D' }} onClick={() => { setFloor(cur, () => ({ boxes: [] })); setFloorNotes([]) }}>Clear boxes</button>}
+                      </div>
+                      <PageViewer pdf={pdfRef.current} pageNum={fpage} height={520} selectedId={floorSel} onSelect={setFloorSel}
+                        hint="Drag a box over one cabinet run."
+                        boxes={f.boxes.map((b, i) => ({ id: b.id, rect: b.rect, color: boxColor(b), label: `#${i + 1} ${elevById[b.elevId]?.label || 'pick elevation'}` }))}
+                        onDraw={rect => {
+                          const used = new Set(f.boxes.map(b => b.elevId))
+                          const next = allMine.find(e => !used.has(e.id))
+                          const id = uid()
+                          setFloor(cur, fl => ({ page: fpage, boxes: [...fl.boxes.filter(b => fl.page === fpage || !fl.page), { id, rect, elevId: next?.id || '', side: next && looksLikeIsland(next, allMine) ? 'island' : 'auto', rev: 'auto', faces: 'auto', sheet: '' }] }))
+                          setFloorSel(id)
+                        }} />
+                      {f.boxes.length > 0 && <table style={{ width: '100%', fontSize: 11, marginTop: 8, borderCollapse: 'collapse' }}>
+                        <thead><tr style={{ color: MUTED, fontSize: 10, textAlign: 'left' }}><th>#</th><th>ELEVATION</th><th>SHEET</th><th>WALL SIDE</th><th>L / R</th><th>AI SAID</th><th></th></tr></thead>
+                        <tbody>{f.boxes.map((b, i) => (
+                          <tr key={b.id} style={{ borderTop: `0.5px solid ${BORDER}`, background: b.id === floorSel ? '#fff5f7' : undefined }} onClick={() => setFloorSel(b.id)}>
+                            <td style={{ padding: '4px 2px' }}><span style={{ background: boxColor(b), color: '#fff', borderRadius: 4, padding: '0 5px', fontWeight: 600 }}>{i + 1}</span></td>
+                            <td style={{ minWidth: 150 }}><select value={b.elevId} onChange={e => upd(b.id, { elevId: e.target.value })} style={sel}>
+                              <option value="">- pick elevation -</option>
+                              {allMine.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} ({elevationRoom(e)})</option>)}
+                            </select></td>
+                            <td><select value={b.sheet || ''} onChange={e => upd(b.id, { sheet: e.target.value })} style={sel}>
+                              <option value="">Auto ({SHEET_NAME[boxSheet({ ...b, sheet: '' })]})</option>
+                              {Object.keys(SHEET_NAME).map(sh => <option key={sh} value={sh}>{sheetTitle(cur, sh)}</option>)}
+                            </select></td>
+                            <td><select value={b.side || 'auto'} onChange={e => upd(b.id, { side: e.target.value })} style={sel}>
+                              <option value="auto">Auto (AI)</option><option value="top">Wall at top</option><option value="bottom">Wall at bottom</option><option value="left">Wall at left</option><option value="right">Wall at right</option><option value="island">Island / peninsula</option>
+                            </select>
+                            {b.side === 'island' && <select value={b.faces || 'auto'} onChange={e => upd(b.id, { faces: e.target.value })} style={{ ...sel, marginTop: 2 }}>
+                              <option value="auto">Doors face: auto (AI)</option><option value="top">Doors face top</option><option value="bottom">Doors face bottom</option><option value="left">Doors face left</option><option value="right">Doors face right</option>
+                            </select>}</td>
+                            <td><select value={b.rev || 'auto'} onChange={e => upd(b.id, { rev: e.target.value })} style={sel}>
+                              <option value="auto">Auto (AI)</option><option value="no">As drawn</option><option value="yes">Reversed</option>
+                            </select></td>
+                            <td style={{ fontSize: 10, color: b.ai?.status === 'check' ? '#A32D2D' : MUTED, maxWidth: 160 }} title={b.ai?.why || ''}>{b.ai ? `${b.ai.side === 'island' ? 'island' : 'wall ' + b.ai.side}${b.ai.reversed ? ', reversed' : ''}${b.ai.status === 'check' ? ' (check)' : ''}` : '-'}</td>
+                            <td><span style={{ cursor: 'pointer', color: '#bbb' }} onClick={e => { e.stopPropagation(); setFloor(cur, fl => ({ boxes: fl.boxes.filter(x => x.id !== b.id) })) }}>✕</span></td>
+                          </tr>
+                        ))}</tbody>
+                      </table>}
+                      {f.boxes.length > 0 && <button style={{ ...btn(true, !!busy), marginTop: 10 }} disabled={!!busy} onClick={() => buildFromFloor(cur)}>🤖 Build {cur} plan views from floor plan</button>}
+                      {floorNotes.length > 0 && <div style={{ fontSize: 11, color: MUTED, marginTop: 8, lineHeight: 1.5 }}>{floorNotes.map((n, i) => <div key={i}>• {n}</div>)}</div>}
+                      <div style={{ fontSize: 10.5, color: MUTED, marginTop: 8, lineHeight: 1.5 }}>
+                        The longest box becomes the back wall and sets the scale (its elevation run length ÷ box length), so draw boxes tight to the cabinet outline. &quot;Auto&quot; columns are filled by the AI from the floor plan symbols (range, sink, toilet); pick a value to override it. Building replaces this unit&apos;s Kitchen / Bath plans that have boxes — fine-tune on the right after. The marked floor plan also prints on the unit&apos;s architect reference page.
+                      </div>
+                    </>)}
+                  </div>
+                )
+              })()}
             </div>
             <div style={{ ...card, maxHeight: 760, overflow: 'auto' }}>
               {cur && <>
