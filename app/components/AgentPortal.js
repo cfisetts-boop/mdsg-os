@@ -12,7 +12,27 @@ import { supabase } from '@/lib/supabase'
 import { computeCounts, relatedTypeNames, hingeFromSku, normName, isCabinetItem, elevationTotals } from '@/lib/portalCount'
 import { buildPacketPdf, buildSubmittalPdf } from '@/lib/portalPdf'
 import { layoutElevation, runsCabinetCount, runsMismatch } from '@/lib/elevationLayout'
-import { layoutPlan, guessPlan } from '@/lib/planLayout'
+import { layoutPlan, guessPlan, isKitchenElevation } from '@/lib/planLayout'
+
+// ── Plan set cache on THIS computer (IndexedDB) ──────────────────────────────
+// Backup for the copy saved with the job, so going to the job page and back
+// (or a page refresh) never loses the plan set on the computer that opened it.
+function idbOpen() {
+  return new Promise((res, rej) => {
+    if (typeof indexedDB === 'undefined') return rej(new Error('no indexedDB'))
+    const r = indexedDB.open('mdsg-portal', 1)
+    r.onupgradeneeded = () => r.result.createObjectStore('plans')
+    r.onsuccess = () => res(r.result)
+    r.onerror = () => rej(r.error)
+  })
+}
+async function idbPut(key, blob) {
+  try { const db = await idbOpen(); await new Promise((res, rej) => { const tx = db.transaction('plans', 'readwrite'); tx.objectStore('plans').put(blob, key); tx.oncomplete = res; tx.onerror = () => rej(tx.error) }) } catch {}
+}
+async function idbGet(key) {
+  try { const db = await idbOpen(); return await new Promise(res => { const q = db.transaction('plans').objectStore('plans').get(key); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null) }) } catch { return null }
+}
+const planKey = (jobId, name) => `${jobId || 'nojob'}::${name || ''}`
 
 // Clean to-scale elevation (same drawing that prints on the submittal)
 const SVG_TEXT = { big: 3.1, mid: 2.3, small: 2.0, tiny: 1.6 }
@@ -396,7 +416,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   const [elevPage, setElevPage] = useState(null)
   const [selId, setSelId] = useState(null)
   const [previews, setPreviews] = useState({})         // elevation id → dataURL
-  const [subOpts, setSubOpts] = useState({ size: 'letter', cover: true, onlyConfirmed: false, elevStyle: 'drawn', planViews: true })
+  const [subOpts, setSubOpts] = useState({ size: 'letter', cover: true, onlyConfirmed: false, elevStyle: 'drawn', planViews: true, keyPlans: true })
   const [planType, setPlanType] = useState(null)
 
   const pdfRef = useRef(null)
@@ -437,7 +457,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
     if (error) return setErr(error.message)
     setSession({ ...emptySession(), ...(data.data || {}) })
     setSessionName(data.name || ''); setSessionId(data.id)
-    if (data.data?.planPath && !fileInfo) loadPlanFromJob(data.data.planPath, data.data.planName)
+    if ((data.data?.planPath || data.data?.planName) && !fileInfo) loadPlanFromJob(data.data.planPath, data.data.planName)
     if (fileInfo && data.page_count && fileInfo.pages !== data.page_count)
       setErr(`Heads up: this saved takeoff was made on a ${data.page_count}-page plan set but the open PDF has ${fileInfo.pages} pages.`)
   }
@@ -453,7 +473,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         const d = { ...emptySession(), ...(data.data || {}) }
         setSession(d); setSessionName(data.name || ''); setSessionId(data.id)
         setStep(d.elevations.length ? 5 : Object.keys(d.pages).length ? 1 : 0)
-        if (d.planPath && (!fileInfo || fileInfo.name !== d.planName)) loadPlanFromJob(d.planPath, d.planName)
+        if ((d.planPath || d.planName) && (!fileInfo || fileInfo.name !== d.planName)) loadPlanFromJob(d.planPath, d.planName, String(openRequest.jobId))
       } else {
         setSession(emptySession()); setSessionId(null); setSessionName(''); setStep(0); setPlanState('')
       }
@@ -512,11 +532,16 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
     setPlanState('saved')
     setSession(s => ({ ...s, planPath: path, planName: file.name, planSize: file.size }))
   }
-  async function loadPlanFromJob(path, name) {
+  async function loadPlanFromJob(path, name, jid = jobId) {
     setPlanState('loading'); setBusy('Loading the plan set saved with this job…')
-    const { data, error } = await supabase.storage.from('plan-sets').download(path)
+    let data = null, error = null
+    if (path) ({ data, error } = await supabase.storage.from('plan-sets').download(path))
+    if (!data) {                                     // fall back to this computer's copy
+      const local = (await idbGet(planKey(jid, name))) || (await idbGet(planKey('', name)))
+      if (local) { setBusy(''); await openPdf(new File([local], name || 'plans.pdf', { type: 'application/pdf' }), { fromJob: true }); setPlanState(path ? 'local' : 'local'); return }
+    }
     setBusy('')
-    if (error || !data) { setPlanState('failed:' + storageHelp(error || { message: 'file not found' })); return }
+    if (!data) { setPlanState(path ? 'failed:' + storageHelp(error || { message: 'file not found' }) : ''); return }
     await openPdf(new File([data], name || 'plans.pdf', { type: 'application/pdf' }), { fromJob: true })
     setPlanState('saved')
   }
@@ -529,6 +554,10 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       const buf = new Uint8Array(await file.arrayBuffer())
       bytesRef.current = buf
       fileRef.current = file
+      if (!opts.fromJob) {
+        idbPut(planKey(jobId, file.name), file)
+        setSession(s => ({ ...s, planName: file.name, planSize: file.size }))
+      }
       if (pdfRef.current) { try { await pdfRef.current.destroy() } catch {} }
       const pdf = await lib.getDocument({ data: buf.slice() }).promise   // copy: pdf.js detaches its buffer
       pdfRef.current = pdf
@@ -632,9 +661,9 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         let matrix = [...s.matrix]
         for (const u of r.units) {
           const i = matrix.findIndex(m => normName(m.name) === normName(u.name))
-          const row = { id: uid(), name: u.name, qty: Number(u.qty) || 0, alt_qty: u.alt_qty, is_amenity: !!u.is_amenity, status: u.status, source_page: matrixPage }
+          const row = { id: uid(), name: u.name, qty: Number(u.qty) || 0, alt_qty: u.alt_qty, is_amenity: !!u.is_amenity, status: u.status, source_page: matrixPage, units: (u.unit_numbers || []).join(', ') }
           if (i === -1) matrix.push(row)
-          else matrix[i] = replaceMode ? { ...matrix[i], ...row, id: matrix[i].id } : { ...matrix[i], qty: (Number(matrix[i].qty) || 0) + row.qty, status: row.status === 'review' ? 'review' : matrix[i].status }
+          else matrix[i] = replaceMode ? { ...matrix[i], ...row, id: matrix[i].id, units: row.units || matrix[i].units || '' } : { ...matrix[i], qty: (Number(matrix[i].qty) || 0) + row.qty, status: row.status === 'review' ? 'review' : matrix[i].status, units: [matrix[i].units, row.units].filter(Boolean).join(', ') }
         }
         const log = [...(s.matrixLog || []), { page: matrixPage, kind, types: r.units.length, units: r.units.reduce((t, u) => t + (Number(u.qty) || 0), 0), printed_total: r.printed_total, at: new Date().toISOString() }]
         return { matrix, matrixLog: log, printedTotal: kind === 'unit' && r.printed_total ? r.printed_total : s.printedTotal }
@@ -768,6 +797,26 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   const setPlan = (name, fn) => setSession(s => ({ ...s, plans: { ...(s.plans || {}), [name]: { walls: {}, island: null, ...((s.plans || {})[name] || {}), ...fn((s.plans || {})[name] || { walls: {}, island: null }) } } }))
   const typeEls = name => session.elevations.filter(e => (e.applies_to || []).some(a => normName(a) === normName(name)))
   const reverseOf = name => session.matrix.filter(m => normName(m.name) !== normName(name) && relatedTypeNames(name, [m.name]).length && !planFor(m.name)).map(m => m.name)
+  // key plan for one elevation: the plan of a unit type that has this elevation on a wall
+  function keyPlanFor(e) {
+    for (const m of session.matrix) {
+      const p = planFor(m.name)
+      if (!p) continue
+      const wall = Object.entries(p.walls || {}).find(([, w]) => w?.elevId === e.id)?.[0]
+      if (!wall) continue
+      const layout = layoutPlan(p, elevById, { highlight: e.id, compact: true })
+      if (!layout) continue
+      const rev = reverseOf(m.name)
+      return {
+        typeName: m.name, wall: wall.charAt(0).toUpperCase() + wall.slice(1), layout,
+        units: m.units || '',
+        reverseName: rev.join(', '),
+        reverseUnits: rev.map(r => session.matrix.find(x => normName(x.name) === normName(r))?.units).filter(Boolean).join(', '),
+      }
+    }
+    return null
+  }
+
   function planPages(printedEls) {
     const out = []
     for (const m of session.matrix) {
@@ -782,6 +831,8 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         typeName: m.name, layout: lay, beforeElevationId: first?.id || null,
         applies: [`${m.name} (${qty(m.name)})`, ...rev.map(r => `${r} (${qty(r)}, reverse)`)].join(', '),
         reverse: rev.join(', '),
+        units: m.units || '',
+        reverseUnits: rev.map(r => { const u = session.matrix.find(x => normName(x.name) === normName(r))?.units; return u ? `${r}: ${u}` : '' }).filter(Boolean).join('  |  '),
         island: p.island?.w ? `${p.island.w}" x ${p.island.d}", ${p.island.aisle || 42}" aisle (verify)` : '',
         sheet: first?.sheet || '',
       })
@@ -813,7 +864,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       try { const lr = await fetch('/mdsg-logo.png'); if (lr.ok) logo = new Uint8Array(await lr.arrayBuffer()) } catch {}
       const out = await buildSubmittalPdf({
         job: { name: job?.name || sessionName, address: job?.address || job?.project_address || job?.location || '', gc: job?.gc_name || job?.gc || job?.contractor || '' },
-        elevations: els, matrix: session.matrix, counts, images,
+        elevations: subOpts.keyPlans ? els.map(e => ({ ...e, _keyPlan: keyPlanFor(e) })) : els, matrix: session.matrix, counts, images,
         opts: { size: subOpts.size, cover: subOpts.cover, preparedBy: userName, logo, elevStyle: subOpts.elevStyle, plans: subOpts.planViews ? planPages(els) : [] },
       })
       download(out, `${safeName(job?.name || sessionName)} - Cabinet Elevation Submittal.pdf`)
@@ -896,7 +947,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
               <input type="file" accept="application/pdf,.pdf" style={{ display: 'none' }} onChange={e => openPdf(e.target.files?.[0])} />
             </label>
             {planState && <div style={{ fontSize: 11, marginTop: 8, color: planState.startsWith('failed') ? '#A32D2D' : '#1d6b35' }}>
-              {planState === 'uploading' ? '⏳ Saving the plan set with this job…' : planState === 'loading' ? '⏳ Loading the plan set saved with this job…' : planState === 'saved' ? '✓ Plan set saved with this job (reopens from the job page)' : `Plan set not saved with the job: ${planState.slice(7)}. The takeoff still saves; you'll re-open the PDF next time.`}
+              {planState === 'uploading' ? '⏳ Saving the plan set with this job…' : planState === 'loading' ? '⏳ Loading the plan set saved with this job…' : planState === 'saved' ? '✓ Plan set saved with this job (reopens from the job page)' : planState === 'local' ? '✓ Plan set reopened from this computer (the job copy did not load — run the storage SQL so other computers get it too)' : `Plan set not saved with the job: ${planState.slice(7)}. The takeoff still saves; you'll re-open the PDF next time.`}
             </div>}
             {!jobId && fileInfo && <div style={{ fontSize: 11, marginTop: 8, color: MUTED }}>Pick the job first so the plan set is saved with it.</div>}
             {pdfReady && <button style={{ ...btn(true), marginTop: 12 }} onClick={() => setStep(1)}>Next: find pages →</button>}
@@ -1000,12 +1051,13 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
             </div>
             <div style={{ maxHeight: 520, overflow: 'auto' }}>
               <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
-                <thead><tr style={{ color: MUTED, fontSize: 10, textAlign: 'left' }}><th>UNIT TYPE</th><th>QTY</th><th>AMEN.</th><th></th><th></th></tr></thead>
+                <thead><tr style={{ color: MUTED, fontSize: 10, textAlign: 'left' }}><th>UNIT TYPE</th><th>QTY</th><th>UNIT #s</th><th>AMEN.</th><th></th><th></th></tr></thead>
                 <tbody>
                   {session.matrix.map(m => (
                     <tr key={m.id} style={{ borderTop: `0.5px solid ${BORDER}` }}>
                       <td><input value={m.name} onChange={e => setMatrixRow(m.id, { name: e.target.value })} style={{ ...inp, width: '100%', padding: '3px 6px' }} /></td>
                       <td><input type="number" value={m.qty} onChange={e => setMatrixRow(m.id, { qty: Number(e.target.value), status: 'manual' })} style={{ ...inp, width: 64, padding: '3px 6px' }} /></td>
+                      <td><input value={m.units || ''} onChange={e => setMatrixRow(m.id, { units: e.target.value })} placeholder="101, 124…" title={m.units || ''} style={{ ...inp, width: 96, padding: '3px 6px' }} /></td>
                       <td style={{ textAlign: 'center' }}><input type="checkbox" checked={!!m.is_amenity} onChange={e => setMatrixRow(m.id, { is_amenity: e.target.checked })} /></td>
                       <td>{m.status && <Badge status={m.status} />}{m.status === 'review' && m.alt_qty != null && <span style={{ fontSize: 10, color: '#A32D2D' }}> other read: {m.alt_qty}</span>}</td>
                       <td><span style={{ cursor: 'pointer', color: '#bbb' }} onClick={() => patch(s => ({ matrix: s.matrix.filter(x => x.id !== m.id) }))}>✕</span></td>
@@ -1149,12 +1201,13 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         const cur = planType && types.some(m => m.name === planType) ? planType : types[0]?.name
         const p = cur ? planFor(cur) : null
         const lay = p ? layoutPlan(p, elevById) : null
-        const mine = cur ? typeEls(cur) : []
-        const others = session.elevations.filter(e => !mine.includes(e))
+        const mine = cur ? typeEls(cur).filter(isKitchenElevation) : []
+        const others = session.elevations.filter(e => isKitchenElevation(e) && !mine.includes(e))
+        const skipped = cur ? typeEls(cur).filter(e => !isKitchenElevation(e)).length : 0
         const SLOTS = { back: 'Back wall', left: 'Left wall', right: 'Right wall', front: 'Opposite wall (galley)' }
         const SHAPES = { I: ['back'], 'L (left)': ['left', 'back'], 'L (right)': ['back', 'right'], U: ['left', 'back', 'right'], Galley: ['back', 'front'] }
         const applyShape = keys => setPlan(cur, old => {
-          const pool = [...mine.filter(e => e.room === 'kitchen'), ...mine.filter(e => e.room !== 'kitchen')]
+          const pool = mine
           const walls = {}
           keys.forEach((k, i) => { walls[k] = old.walls?.[k] || (pool[i] ? { elevId: pool[i].id, offset: 0 } : { elevId: '', offset: 0 }) })
           return { walls }
@@ -1198,7 +1251,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                     <select value={p.walls[k].elevId || ''} onChange={e => setPlan(cur, old => ({ walls: { ...old.walls, [k]: { ...old.walls[k], elevId: e.target.value } } }))} style={{ ...inp, width: '100%', marginBottom: 4 }}>
                       <option value="">- no elevation -</option>
                       <optgroup label={`Elevations for ${cur}`}>{mine.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page}){e.runs?.length ? '' : ' - no drawing'}</option>)}</optgroup>
-                      {others.length > 0 && <optgroup label="Other elevations">{others.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page})</option>)}</optgroup>}
+                      {others.length > 0 && <optgroup label="Other kitchen elevations">{others.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page})</option>)}</optgroup>}
                     </select>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 11 }}>
                       <label>Starts <input type="number" value={p.walls[k].offset || 0} onChange={e => setPlan(cur, old => ({ walls: { ...old.walls, [k]: { ...old.walls[k], offset: Number(e.target.value) || 0 } } }))} style={{ ...inp, width: 56, padding: '2px 5px' }} />&quot; from corner</label>
@@ -1222,6 +1275,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                   </div>}
                 </div>}
                 <div style={{ fontSize: 10.5, color: MUTED, marginTop: 10, lineHeight: 1.5 }}>
+                  Kitchens only: {skipped ? `${skipped} bath / other elevation${skipped > 1 ? 's are' : ' is'} left off this plan. ` : ''}If a kitchen elevation is missing from the list, set its Room to kitchen in step 4.<br /><br />
                   Elevation order: stand in the room facing each wall. On the left wall the elevation&apos;s right end is the back corner; on the right wall its left end is the corner. If a run starts with corner space already in the elevation, leave &quot;Starts&quot; at 0.
                 </div>
               </>}
@@ -1298,6 +1352,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                 <option value="both">Clean drawing + architect&apos;s crop</option>
                 <option value="crop">Architect&apos;s crop only</option>
               </select></label>
+            <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.keyPlans} onChange={e => setSubOpts(o => ({ ...o, keyPlans: e.target.checked }))} /> Key plan on each kitchen elevation</label>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.planViews} onChange={e => setSubOpts(o => ({ ...o, planViews: e.target.checked }))} /> Plan views ({Object.keys(session.plans || {}).length})</label>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.cover} onChange={e => setSubOpts(o => ({ ...o, cover: e.target.checked }))} /> Cover + index</label>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={subOpts.onlyConfirmed} onChange={e => setSubOpts(o => ({ ...o, onlyConfirmed: e.target.checked }))} /> Confirmed elevations only</label>

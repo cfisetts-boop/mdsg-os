@@ -124,10 +124,11 @@ ${isAmenity
 - If counts are broken out by floor or building, ADD them up across all floors/buildings for each type.
 - Keep these as SEPARATE types exactly as named: mirrored/reverse ("-R", "REV"), ADA / Type A / UFAS / HC, and any suffix variants (A1, A1.1, A1-R).
 - Use the unit type names exactly as printed.`}
+If the table lists the actual UNIT NUMBERS for a type (e.g. 101, 124, 201 ...), return them in unit_numbers. Otherwise use [].
 If the table prints a grand total, give it as printed_total. Otherwise null.
 
 Return ONLY JSON:
-{"units":[{"name":"A1","qty":24,"is_amenity":${isAmenity}}],"printed_total":${isAmenity ? 'null' : '340'},"notes":""}`
+{"units":[{"name":"A1","qty":24,"is_amenity":${isAmenity},"unit_numbers":["101","124","201"]}],"printed_total":${isAmenity ? 'null' : '340'},"notes":""}`
 
 function normName(n) { return String(n || '').toUpperCase().replace(/\s+/g, ' ').trim() }
 
@@ -150,6 +151,7 @@ async function readMatrix(body) {
       qty: qa ?? qb ?? 0,
       alt_qty: agreed ? null : (qa === undefined ? null : qb ?? null),
       is_amenity: isAmenity,
+      unit_numbers: ((a.units || []).find(u => normName(u.name) === n)?.unit_numbers || (b.units || []).find(u => normName(u.name) === n)?.unit_numbers || []).map(String),
       status: agreed ? 'agreed' : 'review',
     }
   })
