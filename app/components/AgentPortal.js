@@ -426,7 +426,21 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   const [jobId, setJobId] = useState('')
   const [sessionId, setSessionId] = useState(null)
   const [sessionName, setSessionName] = useState('')
-  const [session, setSession] = useState(emptySession)
+  const [session, setSessionRaw] = useState(emptySession)
+  // ── team editing: one editor at a time, everyone else watches live ──
+  const readOnlyRef = useRef(false)
+  const [readOnly, setReadOnly] = useState(false)
+  const [lockInfo, setLockInfo] = useState(null)          // { by, at } of whoever is editing
+  const [roNudge, setRoNudge] = useState(0)
+  const [conflict, setConflict] = useState(null)          // someone else saved while we had it open
+  const [saveErr, setSaveErr] = useState('')
+  const lockSupported = useRef(null)                      // false until database/agent_portal_collab.sql is run
+  const lastSyncRef = useRef(null)                        // updated_at of the version we have
+  const clientId = useRef(null)
+  if (!clientId.current) clientId.current = uid()
+  const me = `${userName || 'Someone'}|${clientId.current}`
+  // every edit goes through here; in view-only mode edits are blocked (refreshes use setSessionRaw)
+  const setSession = useCallback(v => { if (readOnlyRef.current) { setRoNudge(Date.now()); return } setSessionRaw(v) }, [])
   const [pageFilterIgnored, setPageFilterIgnored] = useState(false)
   const [fileInfo, setFileInfo] = useState(null)       // { name, pages, size }
   const [pdfVer, setPdfVer] = useState(0)
@@ -477,25 +491,30 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   // ── saved sessions ─────────────────────────────────────────────────────────
   const loadSavedList = useCallback(async (jid) => {
     if (!jid) { setSavedList([]); return }
-    const { data, error } = await supabase.from('takeoff_portal_sessions').select('id,name,file_name,page_count,updated_at').eq('job_id', String(jid)).order('updated_at', { ascending: false })
+    let { data, error } = await supabase.from('takeoff_portal_sessions').select('id,name,file_name,page_count,updated_at,created_by,editing_by,editing_at').eq('job_id', String(jid)).order('updated_at', { ascending: false })
+    if (error && /editing_|column/i.test(error.message)) ({ data, error } = await supabase.from('takeoff_portal_sessions').select('id,name,file_name,page_count,updated_at,created_by').eq('job_id', String(jid)).order('updated_at', { ascending: false }))
     if (error) {
       const local = typeof localStorage !== 'undefined' ? localStorage.getItem('mdsg-portal-' + jid) : null
       setSavedList(local ? [{ id: 'local', name: 'Saved on this computer', ...JSON.parse(local).meta }] : [])
     } else setSavedList(data || [])
   }, [])
   useEffect(() => { loadSavedList(jobId) }, [jobId, loadSavedList])
+  useEffect(() => { if (!jobId || step !== 0) return; const t = setInterval(() => loadSavedList(jobId), 15000); return () => clearInterval(t) }, [jobId, step, loadSavedList])
 
   async function openSaved(id) {
     setErr('')
     if (id === 'local') {
       const raw = JSON.parse(localStorage.getItem('mdsg-portal-' + jobId) || 'null')
-      if (raw) { setSession({ ...emptySession(), ...raw.data }); setSessionName(raw.meta?.name || ''); setSessionId(null) }
+      if (raw) { readOnlyRef.current = false; setReadOnly(false); setSessionRaw({ ...emptySession(), ...raw.data }); setSessionName(raw.meta?.name || ''); setSessionId(null) }
       return
     }
     const { data, error } = await supabase.from('takeoff_portal_sessions').select('*').eq('id', id).single()
     if (error) return setErr(error.message)
-    setSession({ ...emptySession(), ...(data.data || {}) })
+    readOnlyRef.current = false; setReadOnly(false); setConflict(null)
+    setSessionRaw({ ...emptySession(), ...(data.data || {}) })
     setSessionName(data.name || ''); setSessionId(data.id)
+    lastSyncRef.current = data.updated_at
+    claimLock(data.id)
     if (setsOf(data.data).length) loadSetsFromJob(data.data)
   }
 
@@ -503,7 +522,8 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   // clearPdf also closes the plan set, used when switching to a different job.
   function resetTakeoff(clearPdf) {
     clearTimeout(saveTimer.current)                 // never let a pending autosave write old data
-    setSession(emptySession()); setSessionId(null); setSessionName(''); setStep(0)
+    readOnlyRef.current = false; setReadOnly(false); setLockInfo(null); setConflict(null); lastSyncRef.current = null
+    setSessionRaw(emptySession()); setSessionId(null); setSessionName(''); setStep(0)
     setSelId(null); setPlanType(null); setPlanSheet('kitchen'); setErr('')
     if (clearPdf) {
       const old = setsRef.current; setsRef.current = []; pdfRef.current = null
@@ -523,7 +543,10 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         const { data, error } = await supabase.from('takeoff_portal_sessions').select('*').eq('id', openRequest.sessionId).single()
         if (error) { setErr(error.message); return }
         const d = { ...emptySession(), ...(data.data || {}) }
-        setSession(d); setSessionName(data.name || ''); setSessionId(data.id)
+        readOnlyRef.current = false; setReadOnly(false); setConflict(null)
+        setSessionRaw(d); setSessionName(data.name || ''); setSessionId(data.id)
+        lastSyncRef.current = data.updated_at
+        claimLock(data.id)
         setStep(d.elevations.length ? 5 : Object.keys(d.pages).length ? 1 : 0)
         if (setsOf(d).length) loadSetsFromJob(d, String(openRequest.jobId))
       } else {
@@ -539,26 +562,112 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
 
   const saveTimer = useRef(null)
   const saveNow = useCallback(async (opts = {}) => {
-    if (!jobId) return
+    if (!jobId || readOnlyRef.current) return
     setSaveState('saving')
     const meta = { name: sessionName || job?.name || 'Takeoff', file_name: fileInfo?.name || null, page_count: fileInfo?.pages || null }
-    const row = { job_id: String(jobId), name: meta.name, file_name: meta.file_name, page_count: meta.page_count, data: session, created_by: userName || null, updated_at: new Date().toISOString() }
+    const now = new Date().toISOString()
+    const row = { job_id: String(jobId), name: meta.name, file_name: meta.file_name, page_count: meta.page_count, data: { ...session, _savedBy: userName || 'Someone' }, created_by: userName || null, updated_at: now }
     let res
-    if (sessionId) res = await supabase.from('takeoff_portal_sessions').update(row).eq('id', sessionId).select('id').single()
-    else res = await supabase.from('takeoff_portal_sessions').insert(row).select('id').single()
+    if (sessionId) {
+      // never overwrite someone else's newer save
+      if (!opts.force) {
+        const cur = await supabase.from('takeoff_portal_sessions').select('updated_at,savedBy:data->>_savedBy,savedClient:data->>_savedClient').eq('id', sessionId).single()
+        if (!cur.error && cur.data && lastSyncRef.current && new Date(cur.data.updated_at).getTime() > new Date(lastSyncRef.current).getTime() + 500 && cur.data.savedClient !== clientId.current) {
+          setConflict({ by: cur.data.savedBy || 'Someone', at: cur.data.updated_at }); setSaveState(''); return
+        }
+      }
+      row.data._savedClient = clientId.current
+      res = await supabase.from('takeoff_portal_sessions').update(row).eq('id', sessionId).select('id').single()
+    } else {
+      row.data._savedClient = clientId.current
+      res = await supabase.from('takeoff_portal_sessions').insert(row).select('id').single()
+    }
     if (res.error) {
       try { localStorage.setItem('mdsg-portal-' + jobId, JSON.stringify({ meta, data: session })) } catch {}
-      setSaveState('local')
+      setSaveState('local'); setSaveErr(res.error.message || 'unknown error')
     } else {
-      if (!sessionId) setSessionId(res.data.id)
+      lastSyncRef.current = now; setConflict(null); setSaveErr('')
+      if (!sessionId) { setSessionId(res.data.id); claimLock(res.data.id) }
       setSaveState('saved')
       if (opts.refresh) loadSavedList(jobId)
     }
-  }, [jobId, sessionId, sessionName, session, fileInfo, job, userName, loadSavedList])
+  }, [jobId, sessionId, sessionName, session, fileInfo, job, userName, loadSavedList]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── edit lock (who is working on this takeoff) ──
+  const LOCK_MS = 2 * 60 * 1000
+  const nameOf = s => String(s || '').split('|')[0] || 'Someone'
+  const ago = t => { const s = Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 1000)); return s < 60 ? `${s}s ago` : `${Math.round(s / 60)} min ago` }
+  function goReadOnly(row) {
+    readOnlyRef.current = true; setReadOnly(true); clearTimeout(saveTimer.current)
+    setLockInfo({ by: nameOf(row.editing_by), at: row.editing_at })
+  }
+  async function claimLock(id, force) {
+    if (!id || lockSupported.current === false) { readOnlyRef.current = false; setReadOnly(false); return true }
+    const { data, error } = await supabase.from('takeoff_portal_sessions').select('editing_by,editing_at').eq('id', id).single()
+    if (error) { if (/editing_|column/i.test(error.message)) lockSupported.current = false; readOnlyRef.current = false; setReadOnly(false); return true }
+    lockSupported.current = true
+    const other = data.editing_by && data.editing_by !== me && Date.now() - new Date(data.editing_at).getTime() < LOCK_MS
+    if (other && !force) { goReadOnly(data); return false }
+    await supabase.from('takeoff_portal_sessions').update({ editing_by: me, editing_at: new Date().toISOString() }).eq('id', id)
+    readOnlyRef.current = false; setReadOnly(false); setLockInfo(null)
+    return true
+  }
+  async function releaseLock(id) {
+    if (!id || !lockSupported.current) return
+    try { await supabase.from('takeoff_portal_sessions').update({ editing_by: null, editing_at: null }).eq('id', id).eq('editing_by', me) } catch {}
+  }
+  // pull the latest saved version (watchers, take over, conflict "load theirs")
+  async function refreshFromServer(id = sessionId) {
+    if (!id) return null
+    const { data, error } = await supabase.from('takeoff_portal_sessions').select('*').eq('id', id).single()
+    if (error || !data) return null
+    setSessionRaw({ ...emptySession(), ...(data.data || {}) })
+    lastSyncRef.current = data.updated_at
+    if (setsOf(data.data).some(m => !setsRef.current.some(s => s.id === m.id))) loadSetsFromJob(data.data)
+    return data
+  }
+  async function takeOver() {
+    await refreshFromServer()                       // start from their latest work
+    await claimLock(sessionId, true)
+    setConflict(null)
+  }
+
+  // editor: heartbeat every 30s; if someone took over, drop to view-only
+  useEffect(() => {
+    if (!sessionId || readOnly) return
+    const t = setInterval(async () => {
+      if (lockSupported.current !== true) return
+      const { data } = await supabase.from('takeoff_portal_sessions').select('editing_by,editing_at').eq('id', sessionId).single()
+      if (data?.editing_by && data.editing_by !== me && Date.now() - new Date(data.editing_at).getTime() < LOCK_MS) { goReadOnly(data); return }
+      await supabase.from('takeoff_portal_sessions').update({ editing_by: me, editing_at: new Date().toISOString() }).eq('id', sessionId)
+    }, 30000)
+    return () => clearInterval(t)
+  }, [sessionId, readOnly]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // watcher: refresh every 8s so their progress (and any plan set they add) shows up
+  useEffect(() => {
+    if (!sessionId || !readOnly) return
+    const t = setInterval(async () => {
+      const { data } = await supabase.from('takeoff_portal_sessions').select('updated_at,editing_by,editing_at').eq('id', sessionId).single()
+      if (!data) return
+      setLockInfo({ by: nameOf(data.editing_by), at: data.editing_at, free: !data.editing_by || Date.now() - new Date(data.editing_at).getTime() >= LOCK_MS })
+      if (!lastSyncRef.current || new Date(data.updated_at).getTime() > new Date(lastSyncRef.current).getTime()) await refreshFromServer()
+    }, 8000)
+    return () => clearInterval(t)
+  }, [sessionId, readOnly]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // let go of the lock when the tab closes or this takeoff is left
+  useEffect(() => {
+    if (!sessionId) return
+    const id = sessionId
+    const bye = () => { releaseLock(id) }
+    window.addEventListener('beforeunload', bye)
+    return () => { window.removeEventListener('beforeunload', bye); releaseLock(id) }
+  }, [sessionId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // autosave 3s after any change, once a job is chosen and something exists
   useEffect(() => {
-    if (!jobId || (!session.matrix.length && !session.elevations.length && !Object.keys(session.pages).length)) return
+    if (!jobId || readOnlyRef.current || conflict || (!session.matrix.length && !session.elevations.length && !Object.keys(session.pages).length)) return
     clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(() => saveNow(), 3000)
     return () => clearTimeout(saveTimer.current)
@@ -1104,7 +1213,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         <div style={{ fontSize: 12, color: MUTED }}>{job ? job.name : 'No job selected'}{fileInfo ? ` · ${fileInfo.name} (${fileInfo.pages} pages)` : ''}</div>
         <div style={{ flex: 1 }} />
         {saveState && <span style={{ fontSize: 11, color: saveState === 'local' ? '#A32D2D' : MUTED }}>
-          {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? '✓ Saved' : 'Saved on this computer only — run database/agent_portal.sql in Supabase'}
+          {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? '✓ Saved to job' : '⚠ NOT saved to the job'}
         </span>}
         <button style={btn(false, !jobId)} disabled={!jobId} onClick={() => saveNow({ refresh: true })}>Save</button>
       </div>
@@ -1117,6 +1226,37 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         ))}
       </div>
       {busy && <div style={{ ...card, background: '#f5f3ff', borderColor: '#ddd6fe', color: '#5b21b6', fontSize: 12, padding: 10 }}>⏳ {busy}</div>}
+      {/* team editing */}
+      {readOnly && (
+        <div style={{ ...card, background: '#f5f3ff', borderColor: '#c4b5fd', fontSize: 12, padding: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 260 }}>
+            {lockInfo?.free
+              ? <><b>👀 View only.</b> {lockInfo.by} stopped editing{lockInfo.at ? ` ${ago(lockInfo.at)}` : ''}. Start editing to make changes.</>
+              : <><b>👀 View only - {lockInfo?.by || 'someone'} is working on this takeoff</b>{lockInfo?.at ? ` (active ${ago(lockInfo.at)})` : ''}. It refreshes every few seconds, so you see their progress live, including plan sets they add.</>}
+            {Date.now() - roNudge < 4000 && <div style={{ color: '#A32D2D', fontWeight: 600, marginTop: 3 }}>That change wasn&apos;t made: you&apos;re in view only. Take over to edit.</div>}
+          </span>
+          <button style={btn(true)} onClick={takeOver}>{lockInfo?.free ? '✏️ Start editing' : '✏️ Take over editing'}</button>
+        </div>
+      )}
+      {conflict && !readOnly && (
+        <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', fontSize: 12, padding: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 260 }}><b>{conflict.by} saved this takeoff {ago(conflict.at)} while you had it open.</b> Autosave is paused so nobody&apos;s work gets overwritten.</span>
+          <button style={btn(true)} onClick={async () => { await refreshFromServer(); setConflict(null); claimLock(sessionId, true) }}>Load their version</button>
+          <button style={btn(false)} onClick={() => saveNow({ force: true })}>Keep mine (overwrite theirs)</button>
+        </div>
+      )}
+      {saveState === 'local' && (
+        <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', color: '#A32D2D', fontSize: 12, padding: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 260 }}><b>This takeoff is NOT saved to the job - only on this computer, so nobody else can see it.</b> Supabase said: {saveErr || 'unknown error'}.{/relation|does not exist/i.test(saveErr) ? ' Run database/agent_portal.sql in Supabase.' : ''}</span>
+          <button style={btn(true)} onClick={() => saveNow({ refresh: true })}>Retry save</button>
+        </div>
+      )}
+      {pdfReady && !readOnly && jobId && setsOf(session).some(m => !m.path) && planState.startsWith('failed') && (
+        <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', color: '#A32D2D', fontSize: 12, padding: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 260 }}><b>{setsOf(session).filter(m => !m.path).map(m => m.label || m.name).join(', ')} not uploaded to the job</b> - teammates will see the takeoff but not the plan pages. {planState.slice(7)}.</span>
+          <button style={btn(true)} onClick={() => setsRef.current.forEach(s => { if (!setsOf(session).find(m => m.id === s.id)?.path) uploadPlan(s.file, jobId, s.id) })}>Retry upload</button>
+        </div>
+      )}
       {/* plan set status — shown on every step */}
       {planState === 'loading' && <div style={{ ...card, background: '#f5f3ff', borderColor: '#ddd6fe', color: '#5b21b6', fontSize: 12, padding: 10 }}>⏳ Loading the plan set saved with this job…</div>}
       {planState !== 'loading' && (Object.keys(session.pages).length > 0 || session.elevations.length > 0) && (() => {
@@ -1142,11 +1282,6 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
           </div>
         )
       })()}
-      {pdfReady && planState.startsWith('failed') && (
-        <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', color: '#A32D2D', fontSize: 12, padding: 10 }}>
-          The plan set is open here but was NOT saved with the job: {planState.slice(7)}. Next time you open this takeoff from the job you&apos;ll have to attach it again.
-        </div>
-      )}
       {pdfReady && planState === 'uploading' && <div style={{ fontSize: 11, color: MUTED, marginBottom: 8 }}>⏳ Saving the plan set with this job…</div>}
       {err && <div style={{ ...card, background: '#fef2f2', borderColor: '#fca5a5', color: '#A32D2D', fontSize: 12, padding: 10, display: 'flex' }}>
         <span style={{ flex: 1 }}>{err}</span><span style={{ cursor: 'pointer' }} onClick={() => setErr('')}>✕</span></div>}
@@ -1198,9 +1333,10 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
               <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 0', borderTop: `0.5px solid ${BORDER}`, fontSize: 12 }}>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 500 }}>{s.name}</div>
-                  <div style={{ color: MUTED, fontSize: 11 }}>{s.file_name || ''}{s.page_count ? ` · ${s.page_count} pages` : ''}{s.updated_at ? ` · ${new Date(s.updated_at).toLocaleString()}` : ''}</div>
+                  <div style={{ color: MUTED, fontSize: 11 }}>{s.file_name || ''}{s.page_count ? ` · ${s.page_count} pages` : ''}{s.updated_at ? ` · ${new Date(s.updated_at).toLocaleString()}` : ''}{s.created_by ? ` · started by ${s.created_by}` : ''}</div>
+                  {s.editing_by && s.editing_by !== me && Date.now() - new Date(s.editing_at).getTime() < 2 * 60 * 1000 && <div style={{ fontSize: 11, color: '#7c3aed', fontWeight: 600 }}>✏️ {String(s.editing_by).split('|')[0]} is working on it now - opens view-only, live</div>}
                 </div>
-                <button style={btn(false)} onClick={() => openSaved(s.id)}>Load</button>
+                <button style={btn(s.id === sessionId)} onClick={() => openSaved(s.id)}>{s.id === sessionId ? 'Open' : 'Load'}</button>
               </div>
             ))}
             <div style={{ fontSize: 11, color: MUTED, marginTop: 10, lineHeight: 1.5 }}>
