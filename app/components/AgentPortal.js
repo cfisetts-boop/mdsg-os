@@ -12,7 +12,7 @@ import { supabase } from '@/lib/supabase'
 import { computeCounts, relatedTypeNames, hingeFromSku, normName, isCabinetItem, elevationTotals } from '@/lib/portalCount'
 import { buildPacketPdf, buildSubmittalPdf } from '@/lib/portalPdf'
 import { layoutElevation, runsCabinetCount, runsMismatch } from '@/lib/elevationLayout'
-import { layoutPlan, guessPlan, elevationRoom } from '@/lib/planLayout'
+import { layoutPlan, guessPlan, elevationRoom, reverseRuns, looksLikeIsland } from '@/lib/planLayout'
 
 // ── Plan set cache on THIS computer (IndexedDB) ──────────────────────────────
 // Backup for the copy saved with the job, so going to the job page and back
@@ -56,7 +56,7 @@ function ShapesSvg({ lay, height = 230 }) {
         const bgW = String(s.s).length * size * 0.56 + 1
         if (s.bg && s.rotate !== 90) return <g key={i}><rect x={s.x - bgW / 2} y={Y(s.y) - size * 0.55} width={bgW} height={size * 1.1} fill={s.bg} /><text x={s.x} y={Y(s.y)} {...common} textAnchor="middle">{s.s}</text></g>
         if (s.rotate === 90) return <text key={i} {...common} textAnchor="middle" transform={`translate(${s.x} ${Y(s.y)}) rotate(-90)`}>{s.s}</text>
-        return <text key={i} x={s.x} y={Y(s.y)} {...common} textAnchor={s.anchor === 'start' ? 'start' : 'middle'}>{s.s}</text>
+        return <text key={i} x={s.x} y={Y(s.y)} {...common} textAnchor={s.anchor === 'start' ? 'start' : s.anchor === 'end' ? 'end' : 'middle'}>{s.s}</text>
       })}
     </svg>
   )
@@ -180,7 +180,8 @@ const STEPS = ['Setup', 'Find Pages', 'Matrix', 'Elevations', 'Plan Views', 'Cou
 const ROOMS = ['kitchen', 'bath', 'laundry', 'amenity', 'other']
 const ROOM_COLOR = { kitchen: '#4E7A5A', bath: '#2563eb', laundry: '#9333ea', amenity: '#b45309', other: '#888' }
 // plan-view sheets per unit type: kitchen plus up to two baths
-const SHEET_NAME = { kitchen: 'Kitchen', bath: 'Bath', bath2: 'Bath 2' }
+const SHEET_NAME = { kitchen: 'Kitchen', bath: 'Bath 1', bath2: 'Bath 2', bath3: 'Bath 3', bath4: 'Bath 4' }
+const EXTRA_BATHS = ['bath2', 'bath3', 'bath4']
 const sheetRoom = s => (s === 'kitchen' ? 'kitchen' : 'bath')
 const pkey = (name, sheet = 'kitchen') => (sheet === 'kitchen' ? name : `${name}::${sheet}`)
 
@@ -801,7 +802,8 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   const elevById = useMemo(() => Object.fromEntries(session.elevations.map(e => [e.id, e])), [session.elevations])
   const planFor = (name, sheet = 'kitchen') => { const p = (session.plans || {})[pkey(name, sheet)]; return p ? { ...p, room: sheetRoom(sheet) } : null }
   const setPlan = (key, fn) => setSession(s => ({ ...s, plans: { ...(s.plans || {}), [key]: { walls: {}, island: null, ...((s.plans || {})[key] || {}), ...fn((s.plans || {})[key] || { walls: {}, island: null }) } } }))
-  const sheetsOf = room => (room === 'kitchen' ? ['kitchen'] : room === 'bath' ? ['bath', 'bath2'] : [])
+  const sheetsOf = room => (room === 'kitchen' ? ['kitchen'] : room === 'bath' ? ['bath', ...EXTRA_BATHS] : [])
+  const sheetTitle = (name, sheet) => (session.plans || {})[pkey(name, sheet)]?.title || SHEET_NAME[sheet]
   const typeEls = name => session.elevations.filter(e => (e.applies_to || []).some(a => normName(a) === normName(name)))
   const reverseOf = name => session.matrix.filter(m => normName(m.name) !== normName(name) && relatedTypeNames(name, [m.name]).length && !planFor(m.name)).map(m => m.name)
   // key plan for one elevation: the plan of a unit type that has this elevation on a wall
@@ -813,14 +815,16 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       if (!p) continue
       const rev = reverseOf(m.name)
       const info = {
-        typeName: m.name, roomName: SHEET_NAME[sh], units: m.units || '',
+        typeName: m.name, roomName: sheetTitle(m.name, sh), units: m.units || '',
         reverseName: rev.join(', '),
         reverseUnits: rev.map(r => session.matrix.find(x => normName(x.name) === normName(r))?.units).filter(Boolean).join(', '),
       }
-      const wall = Object.entries(p.walls || {}).find(([, w]) => w?.elevId === e.id)?.[0]
+      const isIsland = p.island?.elevId === e.id
+      const wall = isIsland ? 'island' : Object.entries(p.walls || {}).find(([, w]) => w?.elevId === e.id)?.[0]
       if (wall) {
         const layout = layoutPlan(p, elevById, { highlight: e.id })
-        if (layout) return { ...info, wall: wall.charAt(0).toUpperCase() + wall.slice(1), layout }
+        const mirrored = !!(isIsland ? p.island.mirror : p.walls[wall].mirror) !== !!p.mirror
+        if (layout) return { ...info, wall: wall.charAt(0).toUpperCase() + wall.slice(1), layout, reversed: mirrored }
       }
       if (!fallback && (e.applies_to || []).some(a => normName(a) === normName(m.name))) {
         const layout = layoutPlan(p, elevById)
@@ -842,12 +846,12 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       const ofRoom = printedEls.filter(e => elevationRoom(e) === p.room)
       const first = ofRoom.find(e => normName((e.applies_to || [])[0] || '') === normName(m.name)) || ofRoom.find(e => (e.applies_to || []).some(a => normName(a) === normName(m.name)))
       out.push({
-        typeName: `${m.name} ${SHEET_NAME[sh]}`, layout: lay, beforeElevationId: first?.id || null,
+        typeName: `${m.name} ${sheetTitle(m.name, sh)}`, layout: lay, beforeElevationId: first?.id || null, mirror: !!p.mirror,
         applies: [`${m.name} (${qty(m.name)})`, ...rev.map(r => `${r} (${qty(r)}, reverse)`)].join(', '),
         reverse: rev.join(', '),
         units: m.units || '',
         reverseUnits: rev.map(r => { const u = session.matrix.find(x => normName(x.name) === normName(r))?.units; return u ? `${r}: ${u}` : '' }).filter(Boolean).join('  |  '),
-        island: p.island?.w ? `${p.island.w}" x ${p.island.d}", ${p.island.aisle || 42}" aisle (verify)` : '',
+        island: p.island ? (p.island.elevId ? `From ${elevById[p.island.elevId]?.label || 'elevation'}, ${p.island.d || 36}" top, ${p.island.aisle || 42}" aisle (verify)` : `${p.island.w}" x ${p.island.d}", ${p.island.aisle || 42}" aisle (verify)`) : '',
         sheet: first?.sheet || '',
       })
     }
@@ -879,7 +883,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       try { const lr = await fetch('/mdsg-logo.png'); if (lr.ok) logo = new Uint8Array(await lr.arrayBuffer()) } catch {}
       const out = await buildSubmittalPdf({
         job: { name: job?.name || sessionName, address: job?.address || job?.project_address || job?.location || '', gc: job?.gc_name || job?.gc || job?.contractor || '' },
-        elevations: subOpts.keyPlans ? els.map(e => ({ ...e, _keyPlan: keyPlanFor(e) })) : els, matrix: session.matrix, counts, images,
+        elevations: els.map(e => { const kp = keyPlanFor(e); return { ...e, ...(kp?.reversed ? { runs: reverseRuns(e.runs), _reversed: true } : {}), _keyPlan: subOpts.keyPlans ? kp : null } }), matrix: session.matrix, counts, images,
         opts: { size: subOpts.size, cover: subOpts.cover, preparedBy: userName, logo, elevStyle: subOpts.elevStyle, refPages: !!(subOpts.refPages && pdf), plans: subOpts.planViews ? planPages(els) : [] },
       })
       download(out, `${safeName(job?.name || sessionName)} - Cabinet Elevation Submittal.pdf`)
@@ -1215,7 +1219,8 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       {step === 4 && (() => {
         const types = session.matrix
         const cur = planType && types.some(m => m.name === planType) ? planType : types[0]?.name
-        const SHEETS = ['kitchen', 'bath', ...(cur && (planFor(cur, 'bath2') || planSheet === 'bath2') ? ['bath2'] : [])]
+        const SHEETS = ['kitchen', 'bath', ...EXTRA_BATHS.filter(s => cur && (planFor(cur, s) || planSheet === s))]
+        const nextBath = EXTRA_BATHS.find(s => !SHEETS.includes(s))
         const sheet = SHEETS.includes(planSheet) ? planSheet : 'kitchen'
         const room = sheetRoom(sheet)
         const key = cur ? pkey(cur, sheet) : null
@@ -1224,10 +1229,21 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
         const mine = cur ? typeEls(cur).filter(e => elevationRoom(e) === room) : []
         const others = session.elevations.filter(e => elevationRoom(e) === room && !mine.includes(e))
         const roomCount = r => (cur ? typeEls(cur).filter(e => elevationRoom(e) === r).length : 0)
+        // elevations already used on another sheet of this unit (so Bath 2 doesn't reuse Bath 1's vanity)
+        const usedElsewhere = {}
+        if (cur) for (const sh of sheetsOf(room)) {
+          if (sh === sheet) continue
+          const op = planFor(cur, sh)
+          if (!op) continue
+          for (const w of Object.values(op.walls || {})) if (w?.elevId) usedElsewhere[w.elevId] = sheetTitle(cur, sh)
+          if (op.island?.elevId) usedElsewhere[op.island.elevId] = sheetTitle(cur, sh)
+        }
+        const freeMine = mine.filter(e => !usedElsewhere[e.id])
+        const islandCandidate = freeMine.find(e => looksLikeIsland(e, mine) && !Object.values(p?.walls || {}).some(w => w?.elevId === e.id))
         const SLOTS = { back: 'Back wall', left: 'Left wall', right: 'Right wall', front: 'Opposite wall (galley)' }
         const SHAPES = { I: ['back'], 'L (left)': ['left', 'back'], 'L (right)': ['back', 'right'], U: ['left', 'back', 'right'], Galley: ['back', 'front'] }
         const applyShape = keys => setPlan(key, old => {
-          const pool = mine
+          const pool = freeMine.filter(e => e.id !== old.island?.elevId)
           const walls = {}
           keys.forEach((k, i) => { walls[k] = old.walls?.[k] || (pool[i] ? { elevId: pool[i].id, offset: 0 } : { elevId: '', offset: 0 }) })
           return { walls }
@@ -1240,23 +1256,23 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
               {types.map(m => (
                 <div key={m.id || m.name} onClick={() => setPlanType(m.name)} style={{ padding: '6px 8px', borderRadius: 6, fontSize: 12, cursor: 'pointer', marginBottom: 2, background: m.name === cur ? '#f0eefb' : 'transparent', fontWeight: m.name === cur ? 600 : 400, display: 'flex', gap: 6 }}>
                   <span style={{ flex: 1 }}>{m.name} <span style={{ color: MUTED }}>({m.qty})</span></span>
-                  {['kitchen', 'bath'].map(sh => <span key={sh} title={`${SHEET_NAME[sh]} plan`} style={{ fontSize: 9.5, fontWeight: 600, padding: '0 4px', borderRadius: 6, color: planFor(m.name, sh) ? '#fff' : '#bbb', background: planFor(m.name, sh) ? ROOM_COLOR[sh] : 'transparent', border: `0.5px solid ${planFor(m.name, sh) ? ROOM_COLOR[sh] : '#ddd'}` }}>{sh === 'kitchen' ? 'K' : 'B'}</span>)}
+                  {['kitchen', 'bath'].map(r => { const n = sheetsOf(r).filter(sh => planFor(m.name, sh)).length; return <span key={r} title={`${n} ${r} plan${n === 1 ? '' : 's'}`} style={{ fontSize: 9.5, fontWeight: 600, padding: '0 4px', borderRadius: 6, color: n ? '#fff' : '#bbb', background: n ? ROOM_COLOR[r] : 'transparent', border: `0.5px solid ${n ? ROOM_COLOR[r] : '#ddd'}` }}>{r === 'kitchen' ? 'K' : `B${n > 1 ? n : ''}`}</span> })}
                 </div>
               ))}
             </div>
             <div style={card}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{cur ? `Unit ${cur} - ${SHEET_NAME[sheet]} plan view` : 'Pick a unit type'}</div>
-                {p && <button style={{ ...btn(false), color: '#A32D2D' }} onClick={() => setSession(s => { const n = { ...(s.plans || {}) }; delete n[key]; return { ...s, plans: n } })}>Remove {SHEET_NAME[sheet]} plan</button>}
+                <div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{cur ? `Unit ${cur} - ${sheetTitle(cur, sheet)} plan view` : 'Pick a unit type'}</div>
+                {p && <button style={{ ...btn(false), color: '#A32D2D' }} onClick={() => { setSession(s => { const n = { ...(s.plans || {}) }; delete n[key]; return { ...s, plans: n } }); if (sheet !== 'kitchen' && sheet !== 'bath') setPlanSheet('bath') }}>Remove {sheetTitle(cur, sheet)} plan</button>}
               </div>
               {cur && <div style={{ display: 'flex', gap: 4, marginBottom: 10, borderBottom: `0.5px solid ${BORDER}`, paddingBottom: 8 }}>
                 {SHEETS.map(sh => (
                   <button key={sh} onClick={() => setPlanSheet(sh)} style={{ padding: '5px 14px', borderRadius: 16, fontSize: 11.5, cursor: 'pointer', fontWeight: 600,
                     background: sh === sheet ? ROOM_COLOR[sheetRoom(sh)] : '#fff', color: sh === sheet ? '#fff' : '#444', border: `0.5px solid ${sh === sheet ? ROOM_COLOR[sheetRoom(sh)] : '#ddd'}` }}>
-                    {SHEET_NAME[sh]} {planFor(cur, sh) ? '✓' : ''} <span style={{ fontWeight: 400, opacity: 0.8 }}>({sh === 'bath2' ? '' : roomCount(sheetRoom(sh))}{sh === 'bath2' ? 'extra' : ' elev.'})</span>
+                    {sheetTitle(cur, sh)} {planFor(cur, sh) ? '✓' : ''}{sh === 'kitchen' || sh === 'bath' ? <span style={{ fontWeight: 400, opacity: 0.8 }}> ({roomCount(sheetRoom(sh))} elev.)</span> : null}
                   </button>
                 ))}
-                {!SHEETS.includes('bath2') && <button onClick={() => setPlanSheet('bath2')} style={{ ...btn(false), padding: '4px 10px', fontSize: 11 }}>+ Bath 2</button>}
+                {nextBath && <button onClick={() => setPlanSheet(nextBath)} style={{ ...btn(false), padding: '4px 10px', fontSize: 11 }}>+ Add bath</button>}
               </div>}
               {lay ? <ShapesSvg lay={lay} height={560} />
                 : <div style={{ height: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', border: `1px dashed ${BORDER}`, borderRadius: 8, fontSize: 12, color: MUTED, textAlign: 'center', padding: 20 }}>
@@ -1270,7 +1286,9 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
                   {Object.entries(SHAPES).map(([n, keys]) => <button key={n} style={{ ...btn(false), padding: '4px 10px', fontSize: 11 }} onClick={() => applyShape(keys)}>{n}</button>)}
                 </div>
-                {!p && <button style={{ ...btn(true), width: '100%', marginBottom: 8 }} onClick={() => setPlan(key, () => guessPlan(mine, room))}>Auto-arrange from this unit&apos;s {room} elevations</button>}
+                {!p && <button style={{ ...btn(true), width: '100%', marginBottom: 8 }} onClick={() => setPlan(key, () => guessPlan(freeMine, room))}>Auto-arrange from this unit&apos;s {room} elevations{Object.keys(usedElsewhere).length ? ' (not already used)' : ''}</button>}
+                {sheet !== 'kitchen' && <label style={{ fontSize: 11, display: 'block', marginBottom: 8 }}>Sheet name <input value={(session.plans || {})[key]?.title || ''} placeholder={SHEET_NAME[sheet]} onChange={e => setPlan(key, () => ({ title: e.target.value }))} style={{ ...inp, width: 160, padding: '3px 6px' }} /> <span style={{ color: MUTED }}>e.g. Primary Bath, Hall Bath</span></label>}
+                {p && <label style={{ fontSize: 11.5, display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8, fontWeight: 600 }}><input type="checkbox" checked={!!p.mirror} onChange={e => setPlan(key, () => ({ mirror: e.target.checked }))} /> ⇄ Mirror whole plan (reverse L/R)</label>}
                 {p && Object.entries(SLOTS).filter(([k]) => p.walls?.[k]).map(([k, name]) => (
                   <div key={k} style={{ border: `0.5px solid ${BORDER}`, borderRadius: 6, padding: 8, marginBottom: 6 }}>
                     <div style={{ display: 'flex', alignItems: 'center', marginBottom: 4 }}>
@@ -1279,11 +1297,12 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                     </div>
                     <select value={p.walls[k].elevId || ''} onChange={e => setPlan(key, old => ({ walls: { ...old.walls, [k]: { ...old.walls[k], elevId: e.target.value } } }))} style={{ ...inp, width: '100%', marginBottom: 4 }}>
                       <option value="">- no elevation -</option>
-                      <optgroup label={`Elevations for ${cur}`}>{mine.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page}){e.runs?.length ? '' : ' - no drawing'}</option>)}</optgroup>
+                      <optgroup label={`Elevations for ${cur}`}>{mine.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page}){e.runs?.length ? '' : ' - no drawing'}{usedElsewhere[e.id] ? ` - on ${usedElsewhere[e.id]}` : ''}</option>)}</optgroup>
                       {others.length > 0 && <optgroup label={`Other ${room} elevations`}>{others.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page})</option>)}</optgroup>}
                     </select>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 11 }}>
                       <label>Starts <input type="number" value={p.walls[k].offset || 0} onChange={e => setPlan(key, old => ({ walls: { ...old.walls, [k]: { ...old.walls[k], offset: Number(e.target.value) || 0 } } }))} style={{ ...inp, width: 56, padding: '2px 5px' }} />&quot; from corner</label>
+                      <label title="Flip this wall left-to-right (cabinet order reversed)" style={{ display: 'flex', gap: 3, alignItems: 'center' }}><input type="checkbox" checked={!!p.walls[k].mirror} onChange={e => setPlan(key, old => ({ walls: { ...old.walls, [k]: { ...old.walls[k], mirror: e.target.checked } } }))} /> ⇄ Reverse L/R</label>
                       {k === 'front' && <label>Room depth <input type="number" value={p.walls[k].roomDepth || 90} onChange={e => setPlan(key, old => ({ walls: { ...old.walls, front: { ...old.walls.front, roomDepth: Number(e.target.value) || 90 } } }))} style={{ ...inp, width: 56, padding: '2px 5px' }} />&quot;</label>}
                     </div>
                   </div>
@@ -1293,14 +1312,34 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                     {Object.entries(SLOTS).filter(([k]) => !p.walls?.[k]).map(([k, name]) => <button key={k} style={{ ...btn(false), padding: '3px 8px', fontSize: 10.5 }} onClick={() => setPlan(key, old => ({ walls: { ...old.walls, [k]: { elevId: '', offset: 0 } } }))}>+ {name}</button>)}
                   </div>
                 )}
-                {p && <div style={{ border: `0.5px solid ${BORDER}`, borderRadius: 6, padding: 8 }}>
+                {p && room === 'kitchen' && <div style={{ border: `0.5px solid ${BORDER}`, borderRadius: 6, padding: 8 }}>
                   <label style={{ fontSize: 11.5, fontWeight: 600, display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <input type="checkbox" checked={!!p.island} onChange={e => setPlan(key, () => ({ island: e.target.checked ? { w: 72, d: 36, aisle: 42 } : null }))} /> Island
+                    <input type="checkbox" checked={!!p.island} onChange={e => setPlan(key, old => {
+                      if (!e.target.checked) return { island: null }
+                      const cand = islandCandidate && !Object.values(old.walls || {}).some(w => w?.elevId === islandCandidate.id) ? islandCandidate : null
+                      return { island: { elevId: cand?.id || '', w: 72, d: 36, aisle: 42, faces: 'kitchen' } }
+                    })} /> Island / peninsula
                   </label>
-                  {p.island && <div style={{ display: 'flex', gap: 6, marginTop: 6, fontSize: 11, flexWrap: 'wrap' }}>
-                    {[['w', 'Length'], ['d', 'Depth'], ['aisle', 'Aisle']].map(([f, l]) => (
-                      <label key={f}>{l} <input type="number" value={p.island[f] || ''} onChange={e => setPlan(key, old => ({ island: { ...old.island, [f]: Number(e.target.value) || 0 } }))} style={{ ...inp, width: 52, padding: '2px 5px' }} />&quot;</label>
-                    ))}
+                  {p.island && <div style={{ marginTop: 6, fontSize: 11, display: 'grid', gap: 6 }}>
+                    <select value={p.island.elevId || ''} onChange={e => setPlan(key, old => {
+                      const id = e.target.value
+                      const walls = { ...old.walls }
+                      for (const k of Object.keys(walls)) if (walls[k]?.elevId === id) delete walls[k]   // an elevation is either a wall or the island
+                      return { walls, island: { ...old.island, elevId: id } }
+                    })} style={{ ...inp, width: '100%' }}>
+                      <option value="">Plain countertop box (no cabinets)</option>
+                      <optgroup label="Draw island cabinets from elevation">{mine.map(e => <option key={e.id} value={e.id}>{e.label || 'unlabeled'} (p.{e.page}){looksLikeIsland(e, mine) ? ' - looks like island' : ''}</option>)}</optgroup>
+                    </select>
+                    {p.island.elevId && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <label>Doors face <select value={p.island.faces || 'kitchen'} onChange={e => setPlan(key, old => ({ island: { ...old.island, faces: e.target.value } }))} style={{ ...inp, padding: '2px 5px' }}><option value="kitchen">kitchen (back wall)</option><option value="away">away (seating side toward kitchen)</option></select></label>
+                      <label style={{ display: 'flex', gap: 3, alignItems: 'center' }}><input type="checkbox" checked={!!p.island.mirror} onChange={e => setPlan(key, old => ({ island: { ...old.island, mirror: e.target.checked } }))} /> ⇄ Reverse L/R</label>
+                    </div>}
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(p.island.elevId ? [['d', 'Top depth'], ['aisle', 'Aisle'], ['shift', 'Shift →']] : [['w', 'Length'], ['d', 'Depth'], ['aisle', 'Aisle'], ['shift', 'Shift →']]).map(([f, l]) => (
+                        <label key={f}>{l} <input type="number" value={p.island[f] ?? ''} onChange={e => setPlan(key, old => ({ island: { ...old.island, [f]: Number(e.target.value) || 0 } }))} style={{ ...inp, width: 52, padding: '2px 5px' }} />&quot;</label>
+                      ))}
+                    </div>
+                    <div style={{ color: MUTED, fontSize: 10.5 }}>Top depth over the cabinet depth prints as overhang / seating. Shift moves the island left (−) or right (+) of center.</div>
                   </div>}
                 </div>}
                 <div style={{ fontSize: 10.5, color: MUTED, marginTop: 10, lineHeight: 1.5 }}>
