@@ -9,6 +9,7 @@
 
 import Anthropic from '@anthropic-ai/sdk'
 import { APPLIANCE_RE, FILLER_RE } from '@/lib/skuRules'
+import { isValidLeedoSku } from '@/lib/leedoCatalog'
 
 export const maxDuration = 180
 
@@ -247,10 +248,13 @@ function aggregate(read) {
           map.set(fk, fcur)
         }
       }
-      const cur = map.get(sku) || { sku, qty: 0, desc: snapNote || it.desc || '', category: cat, low: false, level: run.level }
+      let catNote = null
+      if (cat === 'cabinet' && !isValidLeedoSku(sku)) catNote = 'NOT IN LEEDO SPEC BOOK (11/13/25) — verify size or pick the nearest catalog SKU.'
+      const cur = map.get(sku) || { sku, qty: 0, desc: snapNote || catNote || it.desc || '', category: cat, low: false, level: run.level }
       cur.qty += 1
-      if (it.confidence === 'low' || snapNote) cur.low = true
+      if (it.confidence === 'low' || snapNote || catNote) cur.low = true
       if (snapNote && !String(cur.desc).includes('AUTO-CORRECTED')) cur.desc = snapNote
+      else if (catNote && !String(cur.desc).includes('SPEC BOOK')) cur.desc = catNote
       map.set(sku, cur)
     }
   }
