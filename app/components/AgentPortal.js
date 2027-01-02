@@ -442,6 +442,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   // every edit goes through here; in view-only mode edits are blocked (refreshes use setSessionRaw)
   const setSession = useCallback(v => { if (readOnlyRef.current) { setRoNudge(Date.now()); return } setSessionRaw(v) }, [])
   const [pageFilterIgnored, setPageFilterIgnored] = useState(false)
+  const [jobPdfs, setJobPdfs] = useState([])              // PDFs already in the job's Files (uploaded by anyone)
   const [fileInfo, setFileInfo] = useState(null)       // { name, pages, size }
   const [pdfVer, setPdfVer] = useState(0)
   const [thumbs, setThumbs] = useState({})             // n → dataURL (memory only)
@@ -499,6 +500,16 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
     } else setSavedList(data || [])
   }, [])
   useEffect(() => { loadSavedList(jobId) }, [jobId, loadSavedList])
+  // PDFs already on the job (job page > Files): usable as plan sets with no re-upload
+  const loadJobPdfs = useCallback(async jid => {
+    if (!jid) { setJobPdfs([]); return }
+    try {
+      const r = await fetch('/api/job-files?jobId=' + encodeURIComponent(jid))
+      const d = await r.json()
+      setJobPdfs((d.files || []).filter(f => /\.pdf$/i.test(f.name)))
+    } catch { setJobPdfs([]) }
+  }, [])
+  useEffect(() => { loadJobPdfs(jobId) }, [jobId, loadJobPdfs])
   useEffect(() => { if (!jobId || step !== 0) return; const t = setInterval(() => loadSavedList(jobId), 15000); return () => clearInterval(t) }, [jobId, step, loadSavedList])
 
   async function openSaved(id) {
@@ -558,6 +569,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
   // PDF opened before the job was picked: save it with the job once one is chosen
   useEffect(() => {
     if (jobId) setsRef.current.forEach(s => { if (!setsOf(sessionRef.current).find(m => m.id === s.id)?.path) uploadPlan(s.file, jobId, s.id) })
+    loadJobPdfs(jobId)
   }, [jobId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveTimer = useRef(null)
@@ -703,6 +715,25 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
     } : null)
   }
 
+  async function downloadStored(bucket, path) {
+    const { data, error } = await supabase.storage.from(bucket).download(path)
+    if (data) return data
+    // some buckets only allow signed links from the browser
+    const sig = await supabase.storage.from(bucket).createSignedUrl(path, 600)
+    if (sig.data?.signedUrl) { const r = await fetch(sig.data.signedUrl); if (r.ok) return await r.blob() }
+    throw new Error(error?.message || 'download failed')
+  }
+  // Use a PDF from the job's Files as a plan set: nothing is uploaded again, the takeoff just points at it
+  async function useJobFile(f) {
+    setErr(''); setBusy(`Loading ${f.label || f.name} from the job files…`)
+    try {
+      const blob = await downloadStored('job-files', f.path)
+      const niceName = (f.label || f.name.replace(/^.*?__\d+_{1,2}/, '')).replace(/\.pdf$/i, '') + '.pdf'
+      await openPdf(new File([blob], niceName, { type: 'application/pdf' }), { jobFile: f })
+    } catch (e) { setBusy(''); setErr(`Could not load ${f.name} from the job files: ${e.message}`) }
+  }
+  const jobPdfInUse = f => setsOf(session).some(m => m.bucket === 'job-files' && m.path === f.path)
+
   // Load every plan set saved on a takeoff (Supabase copy first, then this computer's copy)
   async function loadSetsFromJob(d, jid = jobId) {
     const metas = setsOf(d)
@@ -715,7 +746,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       if (setsRef.current.some(s => s.id === m.id)) continue
       setBusy(`Loading ${m.label || 'plan set'} (${m.name})…`)
       let data = null
-      if (m.path) ({ data } = await supabase.storage.from('plan-sets').download(m.path))
+      if (m.path) { try { data = await downloadStored(m.bucket || 'plan-sets', m.path) } catch { data = null } }
       if (!data) data = (await idbGet(planKey(jid, m.name))) || (await idbGet(planKey('', m.name)))
       if (!data) { missing.push(m.label || m.name); continue }
       await openPdf(new File([data], m.name || 'plans.pdf', { type: 'application/pdf' }), { fromJob: true, meta: m })
@@ -737,7 +768,7 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       if (!meta) {
         if (setsRef.current.some(s => s.name === file.name && s.file?.size === file.size)) { try { await pdf.destroy() } catch {} ; setBusy(''); setErr(`${file.name} is already open.`); return }
         const end = Math.max(0, ...known.map(m => m.offset + (m.pages || 0)), ...setsRef.current.map(s => s.offset + s.pages))
-        meta = { id: uid(), label: known.length ? `Plan set ${known.length + 1}` : 'Plan set', name: file.name, size: file.size, pages: pdf.numPages, offset: end, path: null }
+        meta = { id: uid(), label: known.length ? `Plan set ${known.length + 1}` : 'Plan set', name: file.name, size: file.size, pages: pdf.numPages, offset: end, path: opts.jobFile?.path || null, bucket: opts.jobFile ? 'job-files' : 'plan-sets' }
       }
       if (meta.pages && meta.pages !== pdf.numPages) setErr(`Heads up: ${meta.label || meta.name} had ${meta.pages} pages when this takeoff was made; this file has ${pdf.numPages}. Check the page tags.`)
       // never let a set spill into the next set's page numbers
@@ -749,17 +780,17 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
       setsRef.current = [...setsRef.current.filter(s => s.id !== meta.id), { id: meta.id, label: meta.label, name: file.name, pdf, bytes: buf, file, offset: meta.offset, pages }].sort((a, b) => a.offset - b.offset)
       refreshFileInfo()
       const saved = { ...meta, name: file.name, size: file.size, pages: meta.pages || pdf.numPages }
-      setSession(s => {
+      ;(opts.fromJob ? setSessionRaw : setSession)(s => {
         const list = setsOf(s)
         return { ...s, planSets: list.some(m => m.id === saved.id) ? list.map(m => (m.id === saved.id ? { ...m, ...saved, path: m.path || saved.path } : m)) : [...list, saved] }
       })
       if (!opts.fromJob) idbPut(planKey(jobId, file.name), file)
       if (first) { setThumbs({}); setPreviews({}) }
       setPdfVer(v => v + 1)
-      if (!sessionName) setSessionName(job?.name || file.name.replace(/\.pdf$/i, ''))
+      setSessionName(n => n || job?.name || file.name.replace(/\.pdf$/i, ''))
       setBusy('')
       if (Object.keys(sessionRef.current.pages).length || opts.fromJob) renderThumbsOnly(meta.offset + 1, meta.offset + pages)
-      if (!opts.fromJob && jobId && !saved.path) uploadPlan(file, jobId, saved.id)
+      if (!opts.fromJob && !opts.jobFile && jobId && !saved.path) uploadPlan(file, jobId, saved.id)
     } catch (e) { setBusy(''); setErr('Could not open PDF: ' + e.message) }
   }
 
@@ -1305,12 +1336,25 @@ export default function AgentPortal({ jobs = [], userName = '', onComplete, open
                 <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 8, border: `0.5px solid ${BORDER}`, borderRadius: 8, padding: '7px 9px', marginBottom: 6, background: open ? '#f6faf7' : '#fffbeb' }}>
                   <span style={{ color: open ? '#1d6b35' : '#b45309', fontSize: 13 }}>{open ? '✓' : '!'}</span>
                   <input value={m.label || ''} placeholder="Name, e.g. Units, Amenities" onChange={e => { const v = e.target.value; setSession(s => ({ ...s, planSets: setsOf(s).map(x => (x.id === m.id ? { ...x, label: v } : x)) })); setsRef.current = setsRef.current.map(x => (x.id === m.id ? { ...x, label: v } : x)) }} style={{ ...inp, width: 130, padding: '3px 6px', fontWeight: 600 }} />
-                  <span style={{ flex: 1, fontSize: 11, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.name}>{m.name}{pages ? ` · pages ${m.offset + 1}–${m.offset + pages}` : ''}{open ? '' : ' · not attached'}</span>
+                  <span style={{ flex: 1, fontSize: 11, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.name}>{m.name}{pages ? ` · pages ${m.offset + 1}–${m.offset + pages}` : ''}{m.bucket === 'job-files' ? ' · from job files' : m.path ? ' · saved with job' : ''}{open ? '' : ' · not attached'}</span>
                   {!open && <label style={{ ...btn(false), padding: '2px 8px', fontSize: 11, cursor: 'pointer' }}>Attach<input type="file" accept="application/pdf,.pdf" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) openPdf(f, { meta: m }); e.target.value = '' }} /></label>}
                   <span title="Remove this plan set" style={{ cursor: 'pointer', color: '#bbb' }} onClick={() => removeSet(m.id)}>✕</span>
                 </div>
               )
             })}
+            {jobId && jobPdfs.filter(f => !jobPdfInUse(f)).length > 0 && (
+              <div style={{ border: `0.5px solid #c4b5fd`, background: '#f5f3ff', borderRadius: 8, padding: '8px 10px', marginBottom: 8 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>📁 PDFs already on this job (job page &gt; Files) - use one, no re-upload</div>
+                {jobPdfs.filter(f => !jobPdfInUse(f)).map(f => (
+                  <div key={f.path} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, padding: '3px 0' }}>
+                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={f.name}>
+                      <b>{f.label || f.name}</b> <span style={{ color: MUTED }}>{f.category}{f.size ? ` · ${(f.size / 1048576).toFixed(1)} MB` : ''}{f.created_at ? ` · ${new Date(f.created_at).toLocaleDateString()}` : ''}</span>
+                    </span>
+                    <button style={{ ...btn(true, !!busy || readOnly), padding: '3px 10px', fontSize: 11 }} disabled={!!busy || readOnly} onClick={() => useJobFile(f)}>Use as plan set</button>
+                  </div>
+                ))}
+              </div>
+            )}
             <label style={{ display: 'block', border: '1.5px dashed #ccc', borderRadius: 8, padding: setsOf(session).length ? 12 : 26, textAlign: 'center', cursor: 'pointer', background: '#fafaf8' }}>
               <div style={{ fontSize: 13, color: '#555' }}>{setsOf(session).length ? '+ Add another plan set (amenities, a second building, a revision…)' : 'Click to open the plan set PDF'}</div>
               <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>Any size. Each set&apos;s pages are numbered after the last one. Only the small crops the AI reads are sent to it.</div>
